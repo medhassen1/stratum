@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
+pub mod batch;
 pub mod bloom;
 pub mod checksum;
 pub mod db;
@@ -19,6 +20,7 @@ pub mod options;
 pub mod sstable;
 pub mod wal;
 
+pub use batch::WriteBatch;
 pub use db::{Db, Stats};
 pub use error::{Error, Result};
 pub use options::Options;

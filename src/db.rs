@@ -8,6 +8,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
+use crate::batch::WriteBatch;
 use crate::error::{Error, Result};
 use crate::files::{list_sst_numbers, sst_path, wal_path};
 use crate::memtable::{Entry, MemTable};
@@ -139,6 +140,30 @@ impl Db {
         self.wal.append(&Record::Delete { key: key.to_vec() })?;
         self.mem.delete(key);
         self.stats.deletes += 1;
+        self.maybe_flush()
+    }
+
+    /// Apply every operation in `batch` atomically with respect to crashes.
+    pub fn write(&mut self, batch: &WriteBatch) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for record in batch.records() {
+            Self::check_key(record.key())?;
+        }
+        self.wal.append_batch(batch.records())?;
+        for record in batch.records() {
+            match record {
+                Record::Put { key, value } => {
+                    self.mem.put(key, value);
+                    self.stats.puts += 1;
+                }
+                Record::Delete { key } => {
+                    self.mem.delete(key);
+                    self.stats.deletes += 1;
+                }
+            }
+        }
         self.maybe_flush()
     }
 
