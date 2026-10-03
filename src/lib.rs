@@ -15,6 +15,7 @@ pub mod db;
 pub mod encoding;
 pub mod error;
 pub mod files;
+pub mod lock;
 pub mod memtable;
 pub mod options;
 pub mod sstable;

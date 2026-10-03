@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::batch::WriteBatch;
 use crate::error::{Error, Result};
 use crate::files::{list_sst_numbers, sst_path, wal_path};
+use crate::lock::DirLock;
 use crate::memtable::{Entry, MemTable};
 use crate::options::Options;
 use crate::sstable::{Table, TableBuilder};
@@ -45,6 +46,8 @@ pub struct Db {
     tables: Vec<Table>,
     next_file_number: u64,
     stats: Stats,
+    /// Held for the lifetime of the handle; released on drop.
+    _lock: DirLock,
 }
 
 impl Db {
@@ -63,6 +66,7 @@ impl Db {
             )));
         }
 
+        let lock = DirLock::acquire(&dir)?;
         let numbers = list_sst_numbers(&dir)?;
         let mut tables = Vec::with_capacity(numbers.len());
         for n in &numbers {
