@@ -8,9 +8,11 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
+pub mod bloom;
 pub mod checksum;
 pub mod encoding;
 pub mod error;
+pub mod memtable;
 pub mod wal;
 
 pub use error::{Error, Result};
