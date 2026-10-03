@@ -69,7 +69,10 @@ fn import_export_round_trip_and_tables() {
 
     let output = dir.join("out.txt");
     assert_eq!(stratum(&dir, &["export", output.to_str().unwrap()]).0, 0);
-    assert_eq!(std::fs::read_to_string(&output).unwrap(), "alpha=1\nbeta=two\ngamma=3=3\n");
+    assert_eq!(
+        std::fs::read_to_string(&output).unwrap(),
+        "alpha=1\nbeta=two\ngamma=3=3\n"
+    );
 
     stratum(&dir, &["flush"]);
     let (code, tables, _) = stratum(&dir, &["tables"]);
@@ -86,5 +89,9 @@ fn import_rejects_malformed_lines_atomically() {
     let (code, _, err) = stratum(&dir, &["import", input.to_str().unwrap()]);
     assert_eq!(code, 3);
     assert!(err.contains("line 2"), "{err}");
-    assert_eq!(stratum(&dir, &["get", "good"]).0, 1, "nothing should be imported");
+    assert_eq!(
+        stratum(&dir, &["get", "good"]).0,
+        1,
+        "nothing should be imported"
+    );
 }

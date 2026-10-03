@@ -37,10 +37,16 @@ fn value(rng: &mut Rng) -> Vec<u8> {
 fn check_all(db: &mut Db, model: &BTreeMap<Vec<u8>, Vec<u8>>, space: u64) {
     for i in 0..space {
         let k = format!("k{i:04}").into_bytes();
-        assert_eq!(db.get(&k).unwrap(), model.get(&k).cloned(), "key {}", String::from_utf8_lossy(&k));
+        assert_eq!(
+            db.get(&k).unwrap(),
+            model.get(&k).cloned(),
+            "key {}",
+            String::from_utf8_lossy(&k)
+        );
     }
     let dump = db.dump().unwrap();
-    let expected: Vec<(Vec<u8>, Vec<u8>)> = model.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let expected: Vec<(Vec<u8>, Vec<u8>)> =
+        model.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     assert_eq!(dump, expected);
 }
 

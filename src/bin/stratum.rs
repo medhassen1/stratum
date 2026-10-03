@@ -99,9 +99,13 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         ["flush"] => Command::Flush,
         ["tables"] => Command::Tables,
         ["import"] => Command::Import { file: None },
-        ["import", file] => Command::Import { file: Some(file.to_string()) },
+        ["import", file] => Command::Import {
+            file: Some(file.to_string()),
+        },
         ["export"] => Command::Export { file: None },
-        ["export", file] => Command::Export { file: Some(file.to_string()) },
+        ["export", file] => Command::Export {
+            file: Some(file.to_string()),
+        },
         ["help"] => Command::Help,
         [] => return Err("missing command".into()),
         [cmd, ..] => return Err(format!("unknown command or wrong arguments: {cmd}")),
@@ -169,11 +173,26 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
         }
         Command::Flush => db.flush()?,
         Command::Tables => {
-            writeln!(out, "{:<14} {:>10} {:>9} {:>7}  last key", "file", "bytes", "entries", "blocks")?;
+            writeln!(
+                out,
+                "{:<14} {:>10} {:>9} {:>7}  last key",
+                "file", "bytes", "entries", "blocks"
+            )?;
             for t in db.tables() {
-                let name = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let last = t.last_key.map(|k| String::from_utf8_lossy(&k).into_owned()).unwrap_or_default();
-                writeln!(out, "{name:<14} {:>10} {:>9} {:>7}  {last}", t.file_size, t.num_entries, t.num_blocks)?;
+                let name = t
+                    .path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let last = t
+                    .last_key
+                    .map(|k| String::from_utf8_lossy(&k).into_owned())
+                    .unwrap_or_default();
+                writeln!(
+                    out,
+                    "{name:<14} {:>10} {:>9} {:>7}  {last}",
+                    t.file_size, t.num_entries, t.num_blocks
+                )?;
             }
         }
         Command::Import { file } => {
@@ -218,7 +237,10 @@ fn import_lines(db: &mut Db, text: &str) -> Result<usize, Error> {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
-            return Err(Error::InvalidArgument(format!("line {}: expected key=value", n + 1)));
+            return Err(Error::InvalidArgument(format!(
+                "line {}: expected key=value",
+                n + 1
+            )));
         };
         batch.put(k.as_bytes(), v.as_bytes());
     }
