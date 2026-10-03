@@ -180,9 +180,8 @@ mod tests {
             copy[i] ^= 0x01;
             // A flip in the length field may look like truncation, which is fine;
             // anything that decodes must have been rejected by the checksum.
-            match Record::decode(&copy) {
-                Ok(Some(_)) => panic!("flip at {i} went undetected"),
-                Ok(None) | Err(_) => {}
+            if let Ok(Some(_)) = Record::decode(&copy) {
+                panic!("flip at {i} went undetected");
             }
         }
     }

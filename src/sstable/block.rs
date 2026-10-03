@@ -54,6 +54,8 @@ impl BlockBuilder {
         self.count == 0
     }
 
+    /// Entries added since the last `finish`.
+    #[allow(dead_code)] // used by iterators arriving with range scans
     pub fn count(&self) -> usize {
         self.count
     }
@@ -63,6 +65,7 @@ impl BlockBuilder {
         self.buf.len() + TRAILER_LEN
     }
 
+    #[allow(dead_code)] // used by iterators arriving with range scans
     pub fn first_key(&self) -> &[u8] {
         &self.first_key
     }

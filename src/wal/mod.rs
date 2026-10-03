@@ -31,7 +31,7 @@ mod tests {
             w.append(&Record::Put { key: b"k1".to_vec(), value: b"v1".to_vec() }).unwrap();
             w.append(&Record::Delete { key: b"k1".to_vec() }).unwrap();
             w.sync().unwrap();
-            assert!(w.len() > 0);
+            assert!(!w.is_empty());
         }
         let replay = read_all(&path).unwrap();
         assert_eq!(replay.records.len(), 2);
