@@ -7,10 +7,16 @@ use std::time::Instant;
 use stratum::{Db, Options, SyncMode};
 
 fn main() -> stratum::Result<()> {
-    let n: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(100_000);
+    let n: usize = std::env::args()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100_000);
     let dir = std::env::temp_dir().join("stratum-example-throughput");
     let _ = std::fs::remove_dir_all(&dir);
-    let mut db = Db::open(&dir, Options::new().sync(SyncMode::None).memtable_bytes(8 << 20))?;
+    let mut db = Db::open(
+        &dir,
+        Options::new().sync(SyncMode::None).memtable_bytes(8 << 20),
+    )?;
 
     let value = vec![7u8; 100];
     let start = Instant::now();
@@ -30,8 +36,19 @@ fn main() -> stratum::Result<()> {
     let read = start.elapsed();
 
     let stats = db.stats();
-    println!("writes: {n} in {:.2?} ({:.0}/s)", write, n as f64 / write.as_secs_f64());
-    println!("reads:  {found} in {:.2?} ({:.0}/s)", read, found as f64 / read.as_secs_f64());
-    println!("tables: {} totalling {} bytes", stats.num_tables, stats.table_bytes);
+    println!(
+        "writes: {n} in {:.2?} ({:.0}/s)",
+        write,
+        n as f64 / write.as_secs_f64()
+    );
+    println!(
+        "reads:  {found} in {:.2?} ({:.0}/s)",
+        read,
+        found as f64 / read.as_secs_f64()
+    );
+    println!(
+        "tables: {} totalling {} bytes",
+        stats.num_tables, stats.table_bytes
+    );
     Ok(())
 }

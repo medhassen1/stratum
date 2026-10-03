@@ -19,6 +19,9 @@ fn main() -> stratum::Result<()> {
     let mut db = Db::open(&dir, Options::default())?;
     println!("engine   = {:?}", db.get(b"engine")?.map(String::from_utf8));
     println!("language = {:?}", db.get(b"language")?);
-    println!("recovered {} records from the log", db.stats().recovered_records);
+    println!(
+        "recovered {} records from the log",
+        db.stats().recovered_records
+    );
     Ok(())
 }

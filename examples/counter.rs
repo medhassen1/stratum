@@ -33,13 +33,20 @@ fn main() -> stratum::Result<()> {
         .map(|(k, v)| {
             let mut buf = [0u8; 8];
             buf.copy_from_slice(&v);
-            (String::from_utf8_lossy(&k).into_owned(), u64::from_le_bytes(buf))
+            (
+                String::from_utf8_lossy(&k).into_owned(),
+                u64::from_le_bytes(buf),
+            )
         })
         .collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     for (word, n) in rows.iter().take(10) {
         println!("{n:>6}  {word}");
     }
-    println!("stored {} words in {} sstable(s)", rows.len(), db.stats().num_tables);
+    println!(
+        "stored {} words in {} sstable(s)",
+        rows.len(),
+        db.stats().num_tables
+    );
     Ok(())
 }
