@@ -11,7 +11,7 @@
 //!   flush                 write the memtable to an SSTable
 //! ```
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use stratum::{Db, Error, Options, SyncMode};
@@ -25,6 +25,9 @@ commands:
   dump                 print every live key=value pair
   stats                print counters and sizes
   flush                write the memtable to an SSTable
+  tables               list SSTables with sizes and entry counts
+  import [file]        read key=value lines from a file or stdin
+  export [file]        write key=value lines to a file or stdout
   help                 show this message";
 
 #[derive(Debug)]
@@ -42,6 +45,9 @@ enum Command {
     Dump,
     Stats,
     Flush,
+    Tables,
+    Import { file: Option<String> },
+    Export { file: Option<String> },
     Help,
 }
 
@@ -91,6 +97,11 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         ["dump"] => Command::Dump,
         ["stats"] => Command::Stats,
         ["flush"] => Command::Flush,
+        ["tables"] => Command::Tables,
+        ["import"] => Command::Import { file: None },
+        ["import", file] => Command::Import { file: Some(file.to_string()) },
+        ["export"] => Command::Export { file: None },
+        ["export", file] => Command::Export { file: Some(file.to_string()) },
         ["help"] => Command::Help,
         [] => return Err("missing command".into()),
         [cmd, ..] => return Err(format!("unknown command or wrong arguments: {cmd}")),
@@ -157,11 +168,63 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
             writeln!(out, "recovered torn wal: {}", s.recovered_truncated)?;
         }
         Command::Flush => db.flush()?,
+        Command::Tables => {
+            writeln!(out, "{:<14} {:>10} {:>9} {:>7}  last key", "file", "bytes", "entries", "blocks")?;
+            for t in db.tables() {
+                let name = t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let last = t.last_key.map(|k| String::from_utf8_lossy(&k).into_owned()).unwrap_or_default();
+                writeln!(out, "{name:<14} {:>10} {:>9} {:>7}  {last}", t.file_size, t.num_entries, t.num_blocks)?;
+            }
+        }
+        Command::Import { file } => {
+            let text = match file {
+                Some(f) => std::fs::read_to_string(f)?,
+                None => {
+                    let mut s = String::new();
+                    io::stdin().read_to_string(&mut s)?;
+                    s
+                }
+            };
+            let count = import_lines(&mut db, &text)?;
+            db.sync()?;
+            writeln!(out, "imported {count} entries")?;
+        }
+        Command::Export { file } => {
+            let mut text = String::new();
+            for (k, v) in db.dump()? {
+                text.push_str(&String::from_utf8_lossy(&k));
+                text.push('=');
+                text.push_str(&String::from_utf8_lossy(&v));
+                text.push('\n');
+            }
+            match file {
+                Some(f) => std::fs::write(f, text)?,
+                None => out.write_all(text.as_bytes())?,
+            }
+        }
         Command::Help => unreachable!(),
     }
     out.flush()?;
     db.close()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Parse `key=value` lines, skipping blanks and `#` comments, and write them in one batch.
+fn import_lines(db: &mut Db, text: &str) -> Result<usize, Error> {
+    let mut batch = stratum::WriteBatch::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(Error::InvalidArgument(format!("line {}: expected key=value", n + 1)));
+        };
+        batch.put(k.as_bytes(), v.as_bytes());
+    }
+    let count = batch.len();
+    db.write(&batch)?;
+    Ok(count)
 }
 
 fn main() -> ExitCode {
