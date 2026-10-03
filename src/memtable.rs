@@ -192,7 +192,10 @@ mod tests {
         m.put(b"keep", b"v");
         m.delete(b"drop");
         let entries: Vec<(&[u8], bool)> = m.iter().map(|(k, e)| (k, e.is_tombstone())).collect();
-        assert_eq!(entries, vec![(b"drop" as &[u8], true), (b"keep" as &[u8], false)]);
+        assert_eq!(
+            entries,
+            vec![(b"drop" as &[u8], true), (b"keep" as &[u8], false)]
+        );
         assert_eq!(m.get(b"keep").unwrap().value(), Some(b"v" as &[u8]));
         assert_eq!(m.get(b"drop").unwrap().value(), None);
     }
