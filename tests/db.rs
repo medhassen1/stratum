@@ -21,7 +21,11 @@ fn put_get_delete_in_memory() {
     assert!(!db.contains(b"name").unwrap());
     db.delete(b"never-existed").unwrap();
     let s = db.stats();
-    assert_eq!((s.puts, s.deletes, s.gets), (2, 2, 5), "contains() counts as a get");
+    assert_eq!(
+        (s.puts, s.deletes, s.gets),
+        (2, 2, 5),
+        "contains() counts as a get"
+    );
 }
 
 #[test]
