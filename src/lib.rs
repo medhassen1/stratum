@@ -11,5 +11,6 @@
 pub mod checksum;
 pub mod encoding;
 pub mod error;
+pub mod wal;
 
 pub use error::{Error, Result};
