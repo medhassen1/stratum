@@ -289,3 +289,23 @@ fn second_open_of_same_directory_is_busy() {
     drop(db);
     assert!(Db::open(&dir, Options::default()).is_ok());
 }
+
+#[test]
+fn tables_report_each_sstable() {
+    let dir = temp_dir("tables");
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    assert!(db.tables().is_empty());
+    assert!(db.is_empty().unwrap());
+    db.put(b"a", b"1").unwrap();
+    db.put(b"b", b"2").unwrap();
+    db.flush().unwrap();
+    db.put(b"c", b"3").unwrap();
+    db.flush().unwrap();
+    let tables = db.tables();
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0].num_entries, 2);
+    assert_eq!(tables[0].last_key.as_deref(), Some(b"b" as &[u8]));
+    assert_eq!(tables[1].num_entries, 1);
+    assert!(tables[1].path.ends_with("000002.sst"));
+    assert_eq!(db.len().unwrap(), 3);
+}
