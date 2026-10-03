@@ -160,16 +160,8 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
             }
         }
         Command::Stats => {
-            let s = db.stats();
             writeln!(out, "path:               {}", db.path().display())?;
-            writeln!(out, "memtable entries:   {}", s.memtable_entries)?;
-            writeln!(out, "memtable bytes:     {}", s.memtable_bytes)?;
-            writeln!(out, "wal bytes:          {}", s.wal_bytes)?;
-            writeln!(out, "sstables:           {}", s.num_tables)?;
-            writeln!(out, "sstable bytes:      {}", s.table_bytes)?;
-            writeln!(out, "sstable entries:    {}", s.table_entries)?;
-            writeln!(out, "recovered records:  {}", s.recovered_records)?;
-            writeln!(out, "recovered torn wal: {}", s.recovered_truncated)?;
+            writeln!(out, "{}", db.stats())?;
         }
         Command::Flush => db.flush()?,
         Command::Tables => {
