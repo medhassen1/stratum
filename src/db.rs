@@ -46,6 +46,23 @@ pub struct TableInfo {
     pub last_key: Option<Vec<u8>>,
 }
 
+impl std::fmt::Display for Stats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "puts:               {}", self.puts)?;
+        writeln!(f, "deletes:            {}", self.deletes)?;
+        writeln!(f, "gets:               {}", self.gets)?;
+        writeln!(f, "flushes:            {}", self.flushes)?;
+        writeln!(f, "memtable entries:   {}", self.memtable_entries)?;
+        writeln!(f, "memtable bytes:     {}", self.memtable_bytes)?;
+        writeln!(f, "wal bytes:          {}", self.wal_bytes)?;
+        writeln!(f, "sstables:           {}", self.num_tables)?;
+        writeln!(f, "sstable bytes:      {}", self.table_bytes)?;
+        writeln!(f, "sstable entries:    {}", self.table_entries)?;
+        writeln!(f, "recovered records:  {}", self.recovered_records)?;
+        write!(f, "recovered torn wal: {}", self.recovered_truncated)
+    }
+}
+
 #[derive(Debug)]
 pub struct Db {
     dir: PathBuf,
