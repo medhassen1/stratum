@@ -277,3 +277,15 @@ fn write_batch_survives_reopen() {
     assert_eq!(db.stats().recovered_records, 20);
     assert_eq!(db.get(&[7]).unwrap(), Some(vec![7, 7]));
 }
+
+#[test]
+fn second_open_of_same_directory_is_busy() {
+    let dir = temp_dir("lock");
+    let db = Db::open(&dir, Options::default()).unwrap();
+    match Db::open(&dir, Options::default()) {
+        Err(stratum::Error::Busy(_)) => {}
+        other => panic!("expected Busy, got {:?}", other.map(|_| ())),
+    }
+    drop(db);
+    assert!(Db::open(&dir, Options::default()).is_ok());
+}
