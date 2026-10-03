@@ -1,10 +1,14 @@
-.PHONY: build test lint fmt check clean
+.PHONY: build release test lint fmt fmt-check doc check clean examples
 
 build:
 	cargo build
 
+release:
+	cargo build --release
+
 test:
-	cargo test
+	cargo test --all-targets
+	cargo test --doc
 
 lint:
 	cargo clippy --all-targets -- -D warnings
@@ -12,7 +16,16 @@ lint:
 fmt:
 	cargo fmt --all
 
-check: fmt lint test
+fmt-check:
+	cargo fmt --all -- --check
+
+doc:
+	cargo doc --no-deps --open
+
+examples:
+	cargo build --release --examples
+
+check: fmt-check lint test
 
 clean:
 	cargo clean
