@@ -2,13 +2,15 @@
 
 ## Day 1 — Storage primitives
 - [x] Crate scaffold, CI-friendly Makefile, formatting and lint config
-- [ ] CRC-32C checksums and varint encoding
-- [ ] Write-ahead log: append, sync, replay, corruption truncation
-- [ ] Memtable with tombstones and size accounting
-- [ ] Bloom filter
-- [ ] SSTable builder and reader with block index and footer
-- [ ] `Db` with put / get / delete / flush and recovery on open
-- [ ] `stratum` CLI: put, get, delete, dump, stats
+- [x] CRC-32C checksums and varint encoding
+- [x] Write-ahead log: append, sync, replay, corruption truncation
+- [x] Memtable with tombstones and size accounting
+- [x] Bloom filter
+- [x] SSTable builder and reader with block index and footer
+- [x] `Db` with put / get / delete / flush and recovery on open
+- [x] `stratum` CLI: put, get, delete, dump, stats, tables, import, export
+- [x] Atomic write batches and a directory lock
+- [x] Randomised model-based tests, examples, CI workflow
 
 ## Day 2 — Iteration and compaction
 - [ ] Range scans across memtable and SSTables (merge iterator)
