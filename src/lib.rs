@@ -22,7 +22,7 @@ pub mod sstable;
 pub mod wal;
 
 pub use batch::WriteBatch;
-pub use db::{Db, Stats};
+pub use db::{Db, Stats, TableInfo};
 pub use error::{Error, Result};
 pub use options::Options;
 pub use wal::SyncMode;

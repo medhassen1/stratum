@@ -36,6 +36,16 @@ pub struct Stats {
     pub recovered_truncated: bool,
 }
 
+/// Description of one live SSTable, for tooling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableInfo {
+    pub path: PathBuf,
+    pub file_size: u64,
+    pub num_entries: u64,
+    pub num_blocks: usize,
+    pub last_key: Option<Vec<u8>>,
+}
+
 #[derive(Debug)]
 pub struct Db {
     dir: PathBuf,
@@ -262,6 +272,30 @@ impl Db {
                 Entry::Tombstone => None,
             })
             .collect())
+    }
+
+    /// Live SSTables, oldest first.
+    pub fn tables(&self) -> Vec<TableInfo> {
+        self.tables
+            .iter()
+            .map(|t| TableInfo {
+                path: t.path().to_path_buf(),
+                file_size: t.file_size(),
+                num_entries: t.num_entries(),
+                num_blocks: t.num_blocks(),
+                last_key: t.last_key().map(|k| k.to_vec()),
+            })
+            .collect()
+    }
+
+    /// Number of live keys. Walks everything, so it is O(n).
+    pub fn len(&mut self) -> Result<usize> {
+        Ok(self.dump()?.len())
+    }
+
+    /// True when no live keys exist.
+    pub fn is_empty(&mut self) -> Result<bool> {
+        Ok(self.len()? == 0)
     }
 
     /// Snapshot of counters and sizes.
