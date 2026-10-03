@@ -1,0 +1,15 @@
+//! Stratum: an embedded log-structured key-value storage engine.
+//!
+//! The crate is organised bottom-up. Low-level modules (`checksum`,
+//! `encoding`) know nothing about databases; `wal`, `memtable` and `sstable`
+//! each own one on-disk or in-memory structure; `db` composes them into the
+//! public [`Db`] type.
+
+#![forbid(unsafe_code)]
+#![warn(missing_debug_implementations, rust_2018_idioms)]
+
+pub mod checksum;
+pub mod encoding;
+pub mod error;
+
+pub use error::{Error, Result};
