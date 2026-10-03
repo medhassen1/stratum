@@ -21,7 +21,7 @@ fn put_get_delete_in_memory() {
     assert!(!db.contains(b"name").unwrap());
     db.delete(b"never-existed").unwrap();
     let s = db.stats();
-    assert_eq!((s.puts, s.deletes, s.gets), (2, 2, 4));
+    assert_eq!((s.puts, s.deletes, s.gets), (2, 2, 5), "contains() counts as a get");
 }
 
 #[test]
@@ -58,7 +58,8 @@ fn flush_creates_sstable_and_resets_wal() {
     let dir = temp_dir("flush");
     let mut db = Db::open(&dir, Options::default()).unwrap();
     for i in 0..100u32 {
-        db.put(format!("k{i:03}").as_bytes(), &i.to_le_bytes()).unwrap();
+        db.put(format!("k{i:03}").as_bytes(), &i.to_le_bytes())
+            .unwrap();
     }
     assert!(db.stats().wal_bytes > 0);
     db.flush().unwrap();
@@ -70,7 +71,10 @@ fn flush_creates_sstable_and_resets_wal() {
     assert_eq!(s.flushes, 1);
     assert!(dir.join("000001.sst").exists());
     for i in 0..100u32 {
-        assert_eq!(db.get(format!("k{i:03}").as_bytes()).unwrap(), Some(i.to_le_bytes().to_vec()));
+        assert_eq!(
+            db.get(format!("k{i:03}").as_bytes()).unwrap(),
+            Some(i.to_le_bytes().to_vec())
+        );
     }
     // Flushing an empty memtable is a no-op.
     db.flush().unwrap();
@@ -86,9 +90,16 @@ fn automatic_flushes_and_multi_table_reads() {
         db.put(format!("key-{i:05}").as_bytes(), &value).unwrap();
     }
     let s = db.stats();
-    assert!(s.num_tables >= 10, "expected many flushes, got {}", s.num_tables);
+    assert!(
+        s.num_tables >= 10,
+        "expected many flushes, got {}",
+        s.num_tables
+    );
     for i in 0..500u32 {
-        assert_eq!(db.get(format!("key-{i:05}").as_bytes()).unwrap().as_deref(), Some(value.as_slice()));
+        assert_eq!(
+            db.get(format!("key-{i:05}").as_bytes()).unwrap().as_deref(),
+            Some(value.as_slice())
+        );
     }
     assert_eq!(db.get(b"key-00500").unwrap(), None);
 }
@@ -105,7 +116,11 @@ fn newer_tables_shadow_older_ones() {
     assert_eq!(db.get(b"k").unwrap(), Some(b"new".to_vec()));
     db.delete(b"k").unwrap();
     db.flush().unwrap();
-    assert_eq!(db.get(b"k").unwrap(), None, "tombstone in newest table must win");
+    assert_eq!(
+        db.get(b"k").unwrap(),
+        None,
+        "tombstone in newest table must win"
+    );
     db.put(b"k", b"back").unwrap();
     assert_eq!(db.get(b"k").unwrap(), Some(b"back".to_vec()));
 }
@@ -130,7 +145,10 @@ fn reopen_loads_tables_and_wal_together() {
     assert_eq!(db.get(b"unflushed").unwrap(), Some(b"2".to_vec()));
     assert_eq!(db.get(b"deleted-later").unwrap(), None);
     db.flush().unwrap();
-    assert!(dir.join("000002.sst").exists(), "file numbers continue after reopen");
+    assert!(
+        dir.join("000002.sst").exists(),
+        "file numbers continue after reopen"
+    );
 }
 
 #[test]
@@ -181,7 +199,11 @@ fn dump_merges_tables_and_memtable() {
         .collect();
     assert_eq!(
         as_strings,
-        vec![("a".into(), "one".into()), ("b".into(), "2".into()), ("c".into(), "3".into())]
+        vec![
+            ("a".into(), "one".into()),
+            ("b".into(), "2".into()),
+            ("c".into(), "3".into())
+        ]
     );
 }
 
