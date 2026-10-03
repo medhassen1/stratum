@@ -56,3 +56,35 @@ fn usage_errors_exit_two() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("commands:"));
 }
+
+#[test]
+fn import_export_round_trip_and_tables() {
+    let dir = temp_dir("cli-import");
+    let input = dir.join("in.txt");
+    std::fs::write(&input, "# comment\nalpha=1\n\nbeta=two\ngamma=3=3\n").unwrap();
+    let (code, out, err) = stratum(&dir, &["import", input.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "imported 3 entries\n");
+    assert_eq!(stratum(&dir, &["get", "gamma"]).1, "3=3\n");
+
+    let output = dir.join("out.txt");
+    assert_eq!(stratum(&dir, &["export", output.to_str().unwrap()]).0, 0);
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "alpha=1\nbeta=two\ngamma=3=3\n");
+
+    stratum(&dir, &["flush"]);
+    let (code, tables, _) = stratum(&dir, &["tables"]);
+    assert_eq!(code, 0);
+    assert!(tables.contains("000001.sst"), "{tables}");
+    assert!(tables.contains("gamma"), "{tables}");
+}
+
+#[test]
+fn import_rejects_malformed_lines_atomically() {
+    let dir = temp_dir("cli-import-bad");
+    let input = dir.join("bad.txt");
+    std::fs::write(&input, "good=1\nno equals sign\n").unwrap();
+    let (code, _, err) = stratum(&dir, &["import", input.to_str().unwrap()]);
+    assert_eq!(code, 3);
+    assert!(err.contains("line 2"), "{err}");
+    assert_eq!(stratum(&dir, &["get", "good"]).0, 1, "nothing should be imported");
+}
