@@ -174,6 +174,15 @@ mod tests {
     }
 
     #[test]
+    fn encoded_size_is_close_to_bits_per_key() {
+        let f = BloomFilter::with_capacity(8000, 10);
+        let mut buf = Vec::new();
+        f.encode(&mut buf);
+        // 8000 keys * 10 bits = 10000 bytes plus a few header bytes.
+        assert!(buf.len() >= 10_000 && buf.len() < 10_010, "{}", buf.len());
+    }
+
+    #[test]
     fn parameters_scale_with_bits_per_key() {
         let a = BloomFilter::with_capacity(100, 4);
         let b = BloomFilter::with_capacity(100, 16);
