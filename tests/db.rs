@@ -309,3 +309,45 @@ fn tables_report_each_sstable() {
     assert!(tables[1].path.ends_with("000002.sst"));
     assert_eq!(db.len().unwrap(), 3);
 }
+
+#[test]
+fn accessors_describe_the_handle() {
+    let dir = temp_dir("accessors");
+    let db = Db::open(&dir, Options::new().memtable_bytes(8192)).unwrap();
+    assert_eq!(db.path(), dir.as_path());
+    assert_eq!(db.options().memtable_bytes, 8192);
+    assert_eq!(db.wal_path(), dir.join("wal.log"));
+    assert!(db.wal_path().exists());
+}
+
+#[test]
+fn rejects_oversized_keys() {
+    let dir = temp_dir("bigkey");
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    let max = vec![b'k'; 65_535];
+    db.put(&max, b"ok").unwrap();
+    assert_eq!(db.get(&max).unwrap(), Some(b"ok".to_vec()));
+    let too_big = vec![b'k'; 65_536];
+    assert!(db.put(&too_big, b"no").is_err());
+    assert!(db.get(&too_big).is_err());
+}
+
+#[test]
+fn counters_reset_on_reopen_but_sizes_persist() {
+    let dir = temp_dir("counters");
+    {
+        let mut db = Db::open(&dir, Options::default()).unwrap();
+        db.put(b"a", b"1").unwrap();
+        db.flush().unwrap();
+        db.put(b"b", b"2").unwrap();
+        db.close().unwrap();
+    }
+    let db = Db::open(&dir, Options::default()).unwrap();
+    let s = db.stats();
+    assert_eq!((s.puts, s.flushes), (0, 0));
+    assert_eq!(s.num_tables, 1);
+    assert_eq!(s.memtable_entries, 1);
+    assert!(s.wal_bytes > 0);
+    let text = s.to_string();
+    assert!(text.contains("sstables:           1"), "{text}");
+}
