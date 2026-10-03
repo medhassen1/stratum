@@ -95,3 +95,21 @@ fn import_rejects_malformed_lines_atomically() {
         "nothing should be imported"
     );
 }
+
+#[test]
+fn keys_version_and_sync_flag() {
+    let dir = temp_dir("cli-keys");
+    let out = Command::new(env!("CARGO_BIN_EXE_stratum")).arg("--version").output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("stratum {}", env!("CARGO_PKG_VERSION")));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_stratum"))
+        .args(["--path", dir.to_str().unwrap(), "--sync", "put", "z", "26"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    stratum(&dir, &["put", "y", "25"]);
+    assert_eq!(stratum(&dir, &["keys"]).1, "y\nz\n");
+    assert_eq!(stratum(&dir, &["del", "y"]).0, 0);
+    assert_eq!(stratum(&dir, &["keys"]).1, "z\n");
+}
