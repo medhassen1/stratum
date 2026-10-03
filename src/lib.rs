@@ -4,6 +4,19 @@
 //! `encoding`) know nothing about databases; `wal`, `memtable` and `sstable`
 //! each own one on-disk or in-memory structure; `db` composes them into the
 //! public [`Db`] type.
+//!
+//! ```
+//! use stratum::{Db, Options};
+//!
+//! let dir = std::env::temp_dir().join(format!("stratum-doc-{}", std::process::id()));
+//! let _ = std::fs::remove_dir_all(&dir);
+//! let mut db = Db::open(&dir, Options::default())?;
+//! db.put(b"answer", b"42")?;
+//! assert_eq!(db.get(b"answer")?, Some(b"42".to_vec()));
+//! db.delete(b"answer")?;
+//! assert_eq!(db.get(b"answer")?, None);
+//! # Ok::<(), stratum::Error>(())
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
