@@ -23,12 +23,14 @@ commands:
   get <key>            print a value; exits 1 if the key is absent
   delete <key>         remove a key
   dump                 print every live key=value pair
+  keys                 print every live key
   stats                print counters and sizes
   flush                write the memtable to an SSTable
   tables               list SSTables with sizes and entry counts
   import [file]        read key=value lines from a file or stdin
   export [file]        write key=value lines to a file or stdout
-  help                 show this message";
+  help                 show this message
+  version              print the crate version";
 
 #[derive(Debug)]
 struct Cli {
@@ -43,12 +45,14 @@ enum Command {
     Get { key: String },
     Delete { key: String },
     Dump,
+    Keys,
     Stats,
     Flush,
     Tables,
     Import { file: Option<String> },
     Export { file: Option<String> },
     Help,
+    Version,
 }
 
 fn parse_args(args: &[String]) -> Result<Cli, String> {
@@ -77,6 +81,13 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                     command: Command::Help,
                 })
             }
+            "--version" | "-V" => {
+                return Ok(Cli {
+                    path: String::new(),
+                    options,
+                    command: Command::Version,
+                })
+            }
             _ if a.starts_with('-') => return Err(format!("unknown flag {a}")),
             _ => positional.push(a),
         }
@@ -95,6 +106,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             key: key.to_string(),
         },
         ["dump"] => Command::Dump,
+        ["keys"] => Command::Keys,
         ["stats"] => Command::Stats,
         ["flush"] => Command::Flush,
         ["tables"] => Command::Tables,
@@ -107,10 +119,11 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             file: Some(file.to_string()),
         },
         ["help"] => Command::Help,
+        ["version"] => Command::Version,
         [] => return Err("missing command".into()),
         [cmd, ..] => return Err(format!("unknown command or wrong arguments: {cmd}")),
     };
-    if command == Command::Help {
+    if matches!(command, Command::Help | Command::Version) {
         return Ok(Cli {
             path: String::new(),
             options,
@@ -128,6 +141,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
 fn run(cli: Cli) -> Result<ExitCode, Error> {
     if cli.command == Command::Help {
         println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.command == Command::Version {
+        println!("stratum {}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
     }
     let mut db = Db::open(&cli.path, cli.options)?;
@@ -157,6 +174,11 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
                     String::from_utf8_lossy(&k),
                     String::from_utf8_lossy(&v)
                 )?;
+            }
+        }
+        Command::Keys => {
+            for (k, _) in db.dump()? {
+                writeln!(out, "{}", String::from_utf8_lossy(&k))?;
             }
         }
         Command::Stats => {
@@ -213,7 +235,7 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
                 None => out.write_all(text.as_bytes())?,
             }
         }
-        Command::Help => unreachable!(),
+        Command::Help | Command::Version => unreachable!(),
     }
     out.flush()?;
     db.close()?;
