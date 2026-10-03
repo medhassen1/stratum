@@ -94,7 +94,7 @@ src/
   bin/          the `stratum` command line tool
 examples/       runnable samples (basic, counter, throughput)
 tests/          integration and model-based tests
-docs/           format specification and roadmap
+docs/           format specification, architecture and roadmap
 ```
 
 ## Development
