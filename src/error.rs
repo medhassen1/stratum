@@ -32,6 +32,11 @@ impl Error {
     pub fn is_corruption(&self) -> bool {
         matches!(self, Error::Corruption(_))
     }
+
+    /// True when another process holds the database directory.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Error::Busy(_))
+    }
 }
 
 impl fmt::Display for Error {
@@ -83,5 +88,19 @@ mod tests {
     fn classifies_corruption() {
         assert!(Error::corruption("x").is_corruption());
         assert!(!Error::invalid("x").is_corruption());
+    }
+
+    #[test]
+    fn classifies_busy() {
+        assert!(Error::Busy("x".into()).is_busy());
+        assert!(!Error::corruption("x").is_busy());
+    }
+
+    #[test]
+    fn io_source_is_exposed() {
+        use std::error::Error as _;
+        let err = Error::from(io::Error::other("disk"));
+        assert!(err.source().is_some());
+        assert!(Error::invalid("x").source().is_none());
     }
 }
