@@ -11,9 +11,15 @@
 pub mod bloom;
 pub mod checksum;
 pub mod encoding;
+pub mod db;
 pub mod error;
+pub mod files;
 pub mod memtable;
+pub mod options;
 pub mod sstable;
 pub mod wal;
 
+pub use db::{Db, Stats};
 pub use error::{Error, Result};
+pub use options::Options;
+pub use wal::SyncMode;
