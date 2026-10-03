@@ -49,7 +49,10 @@ fn usage_errors_exit_two() {
     let (code, _, err) = stratum(&dir, &["frobnicate"]);
     assert_eq!(code, 2);
     assert!(err.contains("usage:"));
-    let out = Command::new(env!("CARGO_BIN_EXE_stratum")).arg("help").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_stratum"))
+        .arg("help")
+        .output()
+        .unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("commands:"));
 }

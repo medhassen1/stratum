@@ -31,15 +31,22 @@ impl DirLock {
                     fs::remove_file(&path)?;
                     return Self::acquire(dir);
                 }
-                Err(Error::Busy(format!("{} is locked by another process", dir.display())))
+                Err(Error::Busy(format!(
+                    "{} is locked by another process",
+                    dir.display()
+                )))
             }
             Err(e) => Err(e.into()),
         }
     }
 
     fn holder_is_dead(path: &Path) -> bool {
-        let Ok(contents) = fs::read_to_string(path) else { return false };
-        let Ok(pid) = contents.trim().parse::<u32>() else { return false };
+        let Ok(contents) = fs::read_to_string(path) else {
+            return false;
+        };
+        let Ok(pid) = contents.trim().parse::<u32>() else {
+            return false;
+        };
         if pid == std::process::id() {
             return false;
         }

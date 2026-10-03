@@ -105,6 +105,7 @@ impl Db {
             tables,
             next_file_number,
             stats,
+            _lock: lock,
         };
         if db.mem.approximate_size() >= db.options.memtable_bytes {
             db.flush()?;

@@ -19,7 +19,10 @@ impl WriteBatch {
 
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> &mut Self {
         self.approximate_bytes += key.len() + value.len();
-        self.records.push(Record::Put { key: key.to_vec(), value: value.to_vec() });
+        self.records.push(Record::Put {
+            key: key.to_vec(),
+            value: value.to_vec(),
+        });
         self
     }
 
