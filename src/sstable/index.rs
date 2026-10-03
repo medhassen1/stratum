@@ -32,6 +32,7 @@ impl Index {
         self.handles.len()
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.handles.is_empty()
     }
