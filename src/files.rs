@@ -59,6 +59,15 @@ mod tests {
     }
 
     #[test]
+    fn large_numbers_widen_past_six_digits() {
+        let dir = Path::new("/db");
+        let p = sst_path(dir, 1_234_567);
+        assert_eq!(p, PathBuf::from("/db/1234567.sst"));
+        // Such names are not re-parsed today; the roadmap's manifest will lift this.
+        assert_eq!(parse_sst_number("1234567.sst"), None);
+    }
+
+    #[test]
     fn lists_numbers_sorted() {
         let dir = std::env::temp_dir().join(format!("stratum-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
