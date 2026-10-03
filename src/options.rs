@@ -62,6 +62,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defaults_are_sensible() {
+        let o = Options::default();
+        assert_eq!(o.memtable_bytes, 4 * 1024 * 1024);
+        assert_eq!(o.sync, SyncMode::None);
+        assert_eq!(o.table.block_size, 4096);
+        assert_eq!(o.table.bloom_bits_per_key, 10);
+    }
+
+    #[test]
     fn builder_applies_and_clamps() {
         let o = Options::new()
             .memtable_bytes(1)
