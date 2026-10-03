@@ -99,9 +99,15 @@ fn import_rejects_malformed_lines_atomically() {
 #[test]
 fn keys_version_and_sync_flag() {
     let dir = temp_dir("cli-keys");
-    let out = Command::new(env!("CARGO_BIN_EXE_stratum")).arg("--version").output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_stratum"))
+        .arg("--version")
+        .output()
+        .unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("stratum {}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("stratum {}", env!("CARGO_PKG_VERSION"))
+    );
 
     let out = Command::new(env!("CARGO_BIN_EXE_stratum"))
         .args(["--path", dir.to_str().unwrap(), "--sync", "put", "z", "26"])
