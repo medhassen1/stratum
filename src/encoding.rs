@@ -195,6 +195,21 @@ mod tests {
     }
 
     #[test]
+    fn reader_tracks_position_and_rest() {
+        let mut buf = Vec::new();
+        put_u32(&mut buf, 1);
+        put_bytes(&mut buf, b"xyz");
+        let mut r = Reader::new(&buf);
+        assert_eq!(r.position(), 0);
+        assert_eq!(r.remaining(), buf.len());
+        r.u32().unwrap();
+        assert_eq!(r.position(), 4);
+        assert_eq!(r.rest(), &buf[4..]);
+        assert_eq!(r.fixed(1).unwrap(), &[3]);
+        assert_eq!(r.rest(), b"xyz");
+    }
+
+    #[test]
     fn overlong_varint_is_corruption() {
         let eleven = [0xFFu8; 11];
         let mut r = Reader::new(&eleven);
