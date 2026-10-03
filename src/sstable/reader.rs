@@ -44,7 +44,14 @@ impl Table {
             None
         };
 
-        Ok(Table { path, file, footer, index, bloom, file_size })
+        Ok(Table {
+            path,
+            file,
+            footer,
+            index,
+            bloom,
+            file_size,
+        })
     }
 
     pub fn path(&self) -> &Path {

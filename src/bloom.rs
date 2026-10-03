@@ -44,7 +44,11 @@ impl BloomFilter {
         let num_bits = (expected * bits_per_key).max(64) as u64;
         // Optimal k = ln2 * bits_per_key, rounded; keep it in a sane range.
         let hashes = ((bits_per_key as f64 * 0.69) as u32).clamp(1, 30);
-        BloomFilter { bits: vec![0u8; num_bits.div_ceil(8) as usize], num_bits, hashes }
+        BloomFilter {
+            bits: vec![0u8; num_bits.div_ceil(8) as usize],
+            num_bits,
+            hashes,
+        }
     }
 
     fn positions(&self, key: &[u8]) -> impl Iterator<Item = u64> + '_ {
@@ -64,7 +68,8 @@ impl BloomFilter {
 
     /// False means "definitely absent"; true means "possibly present".
     pub fn may_contain(&self, key: &[u8]) -> bool {
-        self.positions(key).all(|p| self.bits[(p / 8) as usize] & (1 << (p % 8)) != 0)
+        self.positions(key)
+            .all(|p| self.bits[(p / 8) as usize] & (1 << (p % 8)) != 0)
     }
 
     pub fn num_hashes(&self) -> u32 {
@@ -93,7 +98,11 @@ impl BloomFilter {
         if !r.is_empty() {
             return Err(Error::corruption("trailing bytes after bloom filter"));
         }
-        Ok(BloomFilter { bits, num_bits, hashes })
+        Ok(BloomFilter {
+            bits,
+            num_bits,
+            hashes,
+        })
     }
 }
 
@@ -159,7 +168,9 @@ mod tests {
         f.encode(&mut buf);
         buf.push(0xAA);
         assert!(BloomFilter::decode(&buf).unwrap_err().is_corruption());
-        assert!(BloomFilter::decode(&buf[..buf.len() - 5]).unwrap_err().is_corruption());
+        assert!(BloomFilter::decode(&buf[..buf.len() - 5])
+            .unwrap_err()
+            .is_corruption());
     }
 
     #[test]

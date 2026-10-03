@@ -66,7 +66,10 @@ impl Writer {
     }
 
     /// Append several records and sync once at the end if configured.
-    pub fn append_batch<'a>(&mut self, records: impl IntoIterator<Item = &'a Record>) -> Result<()> {
+    pub fn append_batch<'a>(
+        &mut self,
+        records: impl IntoIterator<Item = &'a Record>,
+    ) -> Result<()> {
         for r in records {
             self.scratch.clear();
             r.encode(&mut self.scratch);

@@ -66,8 +66,14 @@ mod tests {
 
     #[test]
     fn displays_each_variant() {
-        assert_eq!(Error::corruption("bad crc").to_string(), "corruption: bad crc");
-        assert_eq!(Error::invalid("empty key").to_string(), "invalid argument: empty key");
+        assert_eq!(
+            Error::corruption("bad crc").to_string(),
+            "corruption: bad crc"
+        );
+        assert_eq!(
+            Error::invalid("empty key").to_string(),
+            "invalid argument: empty key"
+        );
         assert_eq!(Error::Busy("locked".into()).to_string(), "busy: locked");
         let io = Error::from(io::Error::new(io::ErrorKind::NotFound, "gone"));
         assert_eq!(io.to_string(), "io error: gone");

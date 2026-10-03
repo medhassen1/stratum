@@ -30,7 +30,10 @@ impl BlockBuilder {
 
     /// Keys must be added in strictly increasing order.
     pub fn add(&mut self, key: &[u8], entry: &Entry) {
-        debug_assert!(self.count == 0 || key > self.last_key.as_slice(), "keys out of order");
+        debug_assert!(
+            self.count == 0 || key > self.last_key.as_slice(),
+            "keys out of order"
+        );
         if self.count == 0 {
             self.first_key = key.to_vec();
         }
@@ -110,7 +113,9 @@ impl Block {
 
     /// Iterate entries in order.
     pub fn iter(&self) -> BlockIter<'_> {
-        BlockIter { reader: Reader::new(&self.data) }
+        BlockIter {
+            reader: Reader::new(&self.data),
+        }
     }
 
     /// Linear search for `key`.
@@ -150,7 +155,11 @@ impl<'a> BlockIter<'a> {
         let entry = match kind {
             KIND_VALUE => Entry::Value(self.reader.bytes()?.to_vec()),
             KIND_TOMBSTONE => Entry::Tombstone,
-            other => return Err(Error::corruption(format!("unknown block entry kind {other}"))),
+            other => {
+                return Err(Error::corruption(format!(
+                    "unknown block entry kind {other}"
+                )))
+            }
         };
         Ok((key, entry))
     }
@@ -176,8 +185,11 @@ mod tests {
     fn round_trip_entries() {
         let bytes = build(&[("a", Some("1")), ("b", None), ("c", Some("333"))]);
         let block = Block::parse(bytes).unwrap();
-        let items: Vec<(Vec<u8>, Entry)> =
-            block.iter().map(|r| r.map(|(k, e)| (k.to_vec(), e))).collect::<Result<_>>().unwrap();
+        let items: Vec<(Vec<u8>, Entry)> = block
+            .iter()
+            .map(|r| r.map(|(k, e)| (k.to_vec(), e)))
+            .collect::<Result<_>>()
+            .unwrap();
         assert_eq!(
             items,
             vec![
@@ -190,7 +202,8 @@ mod tests {
 
     #[test]
     fn get_finds_present_and_absent() {
-        let block = Block::parse(build(&[("b", Some("2")), ("d", None), ("f", Some("6"))])).unwrap();
+        let block =
+            Block::parse(build(&[("b", Some("2")), ("d", None), ("f", Some("6"))])).unwrap();
         assert_eq!(block.get(b"b").unwrap(), Some(Entry::Value(b"2".to_vec())));
         assert_eq!(block.get(b"d").unwrap(), Some(Entry::Tombstone));
         assert_eq!(block.get(b"a").unwrap(), None);

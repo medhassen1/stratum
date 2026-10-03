@@ -64,7 +64,13 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 let n: usize = raw.parse().map_err(|_| format!("bad number: {raw}"))?;
                 options = options.memtable_bytes(n);
             }
-            "--help" | "-h" => return Ok(Cli { path: String::new(), options, command: Command::Help }),
+            "--help" | "-h" => {
+                return Ok(Cli {
+                    path: String::new(),
+                    options,
+                    command: Command::Help,
+                })
+            }
             _ if a.starts_with('-') => return Err(format!("unknown flag {a}")),
             _ => positional.push(a),
         }
@@ -72,9 +78,16 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     }
 
     let command = match positional.as_slice() {
-        ["put", key, value] => Command::Put { key: key.to_string(), value: value.to_string() },
-        ["get", key] => Command::Get { key: key.to_string() },
-        ["delete", key] | ["del", key] | ["rm", key] => Command::Delete { key: key.to_string() },
+        ["put", key, value] => Command::Put {
+            key: key.to_string(),
+            value: value.to_string(),
+        },
+        ["get", key] => Command::Get {
+            key: key.to_string(),
+        },
+        ["delete", key] | ["del", key] | ["rm", key] => Command::Delete {
+            key: key.to_string(),
+        },
         ["dump"] => Command::Dump,
         ["stats"] => Command::Stats,
         ["flush"] => Command::Flush,
@@ -83,10 +96,18 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         [cmd, ..] => return Err(format!("unknown command or wrong arguments: {cmd}")),
     };
     if command == Command::Help {
-        return Ok(Cli { path: String::new(), options, command });
+        return Ok(Cli {
+            path: String::new(),
+            options,
+            command,
+        });
     }
     let path = path.ok_or("--path is required")?;
-    Ok(Cli { path, options, command })
+    Ok(Cli {
+        path,
+        options,
+        command,
+    })
 }
 
 fn run(cli: Cli) -> Result<ExitCode, Error> {
@@ -115,7 +136,12 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
         }
         Command::Dump => {
             for (k, v) in db.dump()? {
-                writeln!(out, "{}={}", String::from_utf8_lossy(&k), String::from_utf8_lossy(&v))?;
+                writeln!(
+                    out,
+                    "{}={}",
+                    String::from_utf8_lossy(&k),
+                    String::from_utf8_lossy(&v)
+                )?;
             }
         }
         Command::Stats => {
@@ -168,12 +194,33 @@ mod tests {
     fn parses_commands() {
         let cli = parse_args(&args("--path /tmp/x put k v")).unwrap();
         assert_eq!(cli.path, "/tmp/x");
-        assert_eq!(cli.command, Command::Put { key: "k".into(), value: "v".into() });
-        assert_eq!(parse_args(&args("-p d get k")).unwrap().command, Command::Get { key: "k".into() });
-        assert_eq!(parse_args(&args("-p d rm k")).unwrap().command, Command::Delete { key: "k".into() });
-        assert_eq!(parse_args(&args("-p d dump")).unwrap().command, Command::Dump);
-        assert_eq!(parse_args(&args("-p d stats")).unwrap().command, Command::Stats);
-        assert_eq!(parse_args(&args("-p d flush")).unwrap().command, Command::Flush);
+        assert_eq!(
+            cli.command,
+            Command::Put {
+                key: "k".into(),
+                value: "v".into()
+            }
+        );
+        assert_eq!(
+            parse_args(&args("-p d get k")).unwrap().command,
+            Command::Get { key: "k".into() }
+        );
+        assert_eq!(
+            parse_args(&args("-p d rm k")).unwrap().command,
+            Command::Delete { key: "k".into() }
+        );
+        assert_eq!(
+            parse_args(&args("-p d dump")).unwrap().command,
+            Command::Dump
+        );
+        assert_eq!(
+            parse_args(&args("-p d stats")).unwrap().command,
+            Command::Stats
+        );
+        assert_eq!(
+            parse_args(&args("-p d flush")).unwrap().command,
+            Command::Flush
+        );
         assert_eq!(parse_args(&args("help")).unwrap().command, Command::Help);
         assert_eq!(parse_args(&args("--help")).unwrap().command, Command::Help);
     }

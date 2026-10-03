@@ -63,7 +63,11 @@ mod tests {
 
     #[test]
     fn builder_applies_and_clamps() {
-        let o = Options::new().memtable_bytes(1).block_size(1).sync(SyncMode::Always).bloom_bits_per_key(0);
+        let o = Options::new()
+            .memtable_bytes(1)
+            .block_size(1)
+            .sync(SyncMode::Always)
+            .bloom_bits_per_key(0);
         assert_eq!(o.memtable_bytes, 1024);
         assert_eq!(o.table.block_size, 64);
         assert_eq!(o.sync, SyncMode::Always);

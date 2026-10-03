@@ -56,7 +56,10 @@ impl Db {
             }
             fs::create_dir_all(&dir)?;
         } else if !dir.is_dir() {
-            return Err(Error::invalid(format!("{} is not a directory", dir.display())));
+            return Err(Error::invalid(format!(
+                "{} is not a directory",
+                dir.display()
+            )));
         }
 
         let numbers = list_sst_numbers(&dir)?;
@@ -80,13 +83,24 @@ impl Db {
             stats.recovered_records = replay.records.len();
             if let Some(at) = replay.truncated_at {
                 // Drop the torn tail so future appends start on a clean boundary.
-                OpenOptions::new().write(true).open(&wal_file)?.set_len(at)?;
+                OpenOptions::new()
+                    .write(true)
+                    .open(&wal_file)?
+                    .set_len(at)?;
                 stats.recovered_truncated = true;
             }
         }
         let wal = Writer::open(&wal_file, options.sync)?;
 
-        let mut db = Db { dir, options, wal, mem, tables, next_file_number, stats };
+        let mut db = Db {
+            dir,
+            options,
+            wal,
+            mem,
+            tables,
+            next_file_number,
+            stats,
+        };
         if db.mem.approximate_size() >= db.options.memtable_bytes {
             db.flush()?;
         }
@@ -110,7 +124,10 @@ impl Db {
     /// Store `value` under `key`, replacing any previous value.
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
         Self::check_key(key)?;
-        self.wal.append(&Record::Put { key: key.to_vec(), value: value.to_vec() })?;
+        self.wal.append(&Record::Put {
+            key: key.to_vec(),
+            value: value.to_vec(),
+        })?;
         self.mem.put(key, value);
         self.stats.puts += 1;
         self.maybe_flush()
@@ -198,7 +215,8 @@ impl Db {
     /// Every live key and value in key order. Loads everything into memory,
     /// so it is meant for tooling and small databases.
     pub fn dump(&mut self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let mut merged: std::collections::BTreeMap<Vec<u8>, Entry> = std::collections::BTreeMap::new();
+        let mut merged: std::collections::BTreeMap<Vec<u8>, Entry> =
+            std::collections::BTreeMap::new();
         for table in self.tables.iter_mut() {
             for (k, e) in table.scan()? {
                 merged.insert(k, e);

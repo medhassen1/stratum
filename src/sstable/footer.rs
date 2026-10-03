@@ -34,7 +34,9 @@ impl Footer {
 
     pub fn decode(bytes: &[u8]) -> Result<Footer> {
         if bytes.len() != FOOTER_LEN {
-            return Err(Error::corruption(format!("footer must be {FOOTER_LEN} bytes")));
+            return Err(Error::corruption(format!(
+                "footer must be {FOOTER_LEN} bytes"
+            )));
         }
         let mut r = Reader::new(bytes);
         let footer = Footer {
@@ -50,7 +52,9 @@ impl Footer {
             return Err(Error::corruption("bad sstable magic"));
         }
         if version != VERSION {
-            return Err(Error::corruption(format!("unsupported sstable version {version}")));
+            return Err(Error::corruption(format!(
+                "unsupported sstable version {version}"
+            )));
         }
         Ok(footer)
     }
@@ -75,7 +79,13 @@ mod tests {
 
     #[test]
     fn round_trip() {
-        let f = Footer { index_offset: 100, index_len: 20, bloom_offset: 120, bloom_len: 30, num_entries: 7 };
+        let f = Footer {
+            index_offset: 100,
+            index_len: 20,
+            bloom_offset: 120,
+            bloom_len: 30,
+            num_entries: 7,
+        };
         let mut buf = Vec::new();
         f.encode(&mut buf);
         assert_eq!(buf.len(), FOOTER_LEN);
@@ -84,7 +94,13 @@ mod tests {
 
     #[test]
     fn rejects_bad_magic_version_and_length() {
-        let f = Footer { index_offset: 0, index_len: 0, bloom_offset: 0, bloom_len: 0, num_entries: 0 };
+        let f = Footer {
+            index_offset: 0,
+            index_len: 0,
+            bloom_offset: 0,
+            bloom_len: 0,
+            num_entries: 0,
+        };
         let mut buf = Vec::new();
         f.encode(&mut buf);
         let mut bad_magic = buf.clone();
@@ -98,10 +114,20 @@ mod tests {
 
     #[test]
     fn validates_ranges() {
-        let f = Footer { index_offset: 100, index_len: 20, bloom_offset: 120, bloom_len: 30, num_entries: 1 };
+        let f = Footer {
+            index_offset: 100,
+            index_len: 20,
+            bloom_offset: 120,
+            bloom_len: 30,
+            num_entries: 1,
+        };
         assert!(f.validate(150 + FOOTER_LEN as u64).is_ok());
         assert!(f.validate(149 + FOOTER_LEN as u64).is_err());
-        let overflow = Footer { index_offset: u64::MAX, index_len: 1, ..f };
+        let overflow = Footer {
+            index_offset: u64::MAX,
+            index_len: 1,
+            ..f
+        };
         assert!(overflow.validate(1000).is_err());
     }
 }

@@ -103,7 +103,9 @@ impl MemTable {
             Some(e) => Bound::Excluded(e),
             None => Bound::Unbounded,
         };
-        self.map.range::<[u8], _>((lower, upper)).map(|(k, v)| (k.as_slice(), v))
+        self.map
+            .range::<[u8], _>((lower, upper))
+            .map(|(k, v)| (k.as_slice(), v))
     }
 
     pub fn first_key(&self) -> Option<&[u8]> {
@@ -158,7 +160,10 @@ mod tests {
             m.put(k.as_bytes(), b"x");
         }
         let keys: Vec<&[u8]> = m.iter().map(|(k, _)| k).collect();
-        assert_eq!(keys, vec![b"alpha" as &[u8], b"bravo", b"charlie", b"delta"]);
+        assert_eq!(
+            keys,
+            vec![b"alpha" as &[u8], b"bravo", b"charlie", b"delta"]
+        );
         assert_eq!(m.first_key(), Some(b"alpha" as &[u8]));
         assert_eq!(m.last_key(), Some(b"delta" as &[u8]));
     }
@@ -170,7 +175,9 @@ mod tests {
             m.put(k.as_bytes(), b"x");
         }
         let collect = |s: Option<&[u8]>, e: Option<&[u8]>| -> Vec<String> {
-            m.range(s, e).map(|(k, _)| String::from_utf8(k.to_vec()).unwrap()).collect()
+            m.range(s, e)
+                .map(|(k, _)| String::from_utf8(k.to_vec()).unwrap())
+                .collect()
         };
         assert_eq!(collect(Some(b"b"), Some(b"d")), vec!["b", "c"]);
         assert_eq!(collect(None, Some(b"b")), vec!["a"]);

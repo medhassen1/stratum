@@ -21,7 +21,10 @@ pub struct TableOptions {
 
 impl Default for TableOptions {
     fn default() -> Self {
-        TableOptions { block_size: 4096, bloom_bits_per_key: 10 }
+        TableOptions {
+            block_size: 4096,
+            bloom_bits_per_key: 10,
+        }
     }
 }
 
@@ -54,7 +57,10 @@ impl TableBuilder {
     /// Create a new table file. Fails if the file already exists.
     pub fn create(path: impl AsRef<Path>, options: TableOptions) -> Result<TableBuilder> {
         let path = path.as_ref().to_path_buf();
-        let file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         Ok(TableBuilder {
             path,
             file: BufWriter::with_capacity(256 * 1024, file),
@@ -122,7 +128,8 @@ impl TableBuilder {
         let bloom_offset = self.offset;
         let mut bloom_bytes = Vec::new();
         if self.options.bloom_bits_per_key > 0 {
-            let mut bloom = BloomFilter::with_capacity(self.keys.len(), self.options.bloom_bits_per_key);
+            let mut bloom =
+                BloomFilter::with_capacity(self.keys.len(), self.options.bloom_bits_per_key);
             for k in &self.keys {
                 bloom.insert(k);
             }

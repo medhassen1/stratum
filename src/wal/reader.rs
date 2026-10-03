@@ -76,7 +76,10 @@ mod tests {
     use super::*;
 
     fn put(k: &str, v: &str) -> Record {
-        Record::Put { key: k.into(), value: v.into() }
+        Record::Put {
+            key: k.into(),
+            value: v.into(),
+        }
     }
 
     fn encode_all(records: &[Record]) -> Vec<u8> {
@@ -89,7 +92,11 @@ mod tests {
 
     #[test]
     fn reads_all_records() {
-        let records = vec![put("a", "1"), Record::Delete { key: b"a".to_vec() }, put("b", "2")];
+        let records = vec![
+            put("a", "1"),
+            Record::Delete { key: b"a".to_vec() },
+            put("b", "2"),
+        ];
         let replay = read_from_bytes(&encode_all(&records)).unwrap();
         assert_eq!(replay.records, records);
         assert_eq!(replay.truncated_at, None);

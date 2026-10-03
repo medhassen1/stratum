@@ -25,7 +25,11 @@ impl Index {
     }
 
     pub fn push(&mut self, last_key: &[u8], offset: u64, len: u64) {
-        self.handles.push(BlockHandle { last_key: last_key.to_vec(), offset, len });
+        self.handles.push(BlockHandle {
+            last_key: last_key.to_vec(),
+            offset,
+            len,
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -44,7 +48,9 @@ impl Index {
     /// Find the first block whose last key is `>= key`; that is the only
     /// block that could contain `key`.
     pub fn find(&self, key: &[u8]) -> Option<&BlockHandle> {
-        let idx = self.handles.partition_point(|h| h.last_key.as_slice() < key);
+        let idx = self
+            .handles
+            .partition_point(|h| h.last_key.as_slice() < key);
         self.handles.get(idx)
     }
 
@@ -88,7 +94,11 @@ impl Index {
                     return Err(Error::corruption("index keys not increasing"));
                 }
             }
-            handles.push(BlockHandle { last_key, offset, len });
+            handles.push(BlockHandle {
+                last_key,
+                offset,
+                len,
+            });
         }
         if !r.is_empty() {
             return Err(Error::corruption("trailing bytes in index"));

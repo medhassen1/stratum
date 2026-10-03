@@ -28,8 +28,15 @@ mod tests {
         let path = temp_path("rw");
         {
             let mut w = Writer::open(&path, SyncMode::None).unwrap();
-            w.append(&Record::Put { key: b"k1".to_vec(), value: b"v1".to_vec() }).unwrap();
-            w.append(&Record::Delete { key: b"k1".to_vec() }).unwrap();
+            w.append(&Record::Put {
+                key: b"k1".to_vec(),
+                value: b"v1".to_vec(),
+            })
+            .unwrap();
+            w.append(&Record::Delete {
+                key: b"k1".to_vec(),
+            })
+            .unwrap();
             w.sync().unwrap();
             assert!(!w.is_empty());
         }
@@ -43,12 +50,20 @@ mod tests {
         let path = temp_path("reopen");
         {
             let mut w = Writer::open(&path, SyncMode::Always).unwrap();
-            w.append(&Record::Put { key: b"a".to_vec(), value: b"1".to_vec() }).unwrap();
+            w.append(&Record::Put {
+                key: b"a".to_vec(),
+                value: b"1".to_vec(),
+            })
+            .unwrap();
         }
         {
             let mut w = Writer::open(&path, SyncMode::None).unwrap();
             assert!(!w.is_empty());
-            w.append(&Record::Put { key: b"b".to_vec(), value: b"2".to_vec() }).unwrap();
+            w.append(&Record::Put {
+                key: b"b".to_vec(),
+                value: b"2".to_vec(),
+            })
+            .unwrap();
             w.flush().unwrap();
         }
         let replay = read_all(&path).unwrap();
@@ -59,8 +74,12 @@ mod tests {
     #[test]
     fn batch_append() {
         let path = temp_path("batch");
-        let records: Vec<Record> =
-            (0..50).map(|i| Record::Put { key: format!("k{i}").into(), value: vec![i as u8; 10] }).collect();
+        let records: Vec<Record> = (0..50)
+            .map(|i| Record::Put {
+                key: format!("k{i}").into(),
+                value: vec![i as u8; 10],
+            })
+            .collect();
         {
             let mut w = Writer::open(&path, SyncMode::None).unwrap();
             w.append_batch(&records).unwrap();
@@ -75,8 +94,16 @@ mod tests {
         let path = temp_path("torn");
         {
             let mut w = Writer::open(&path, SyncMode::None).unwrap();
-            w.append(&Record::Put { key: b"a".to_vec(), value: b"1".to_vec() }).unwrap();
-            w.append(&Record::Put { key: b"b".to_vec(), value: b"2".to_vec() }).unwrap();
+            w.append(&Record::Put {
+                key: b"a".to_vec(),
+                value: b"1".to_vec(),
+            })
+            .unwrap();
+            w.append(&Record::Put {
+                key: b"b".to_vec(),
+                value: b"2".to_vec(),
+            })
+            .unwrap();
             w.sync().unwrap();
         }
         let mut bytes = fs::read(&path).unwrap();

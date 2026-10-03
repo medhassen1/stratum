@@ -10,8 +10,8 @@
 
 pub mod bloom;
 pub mod checksum;
-pub mod encoding;
 pub mod db;
+pub mod encoding;
 pub mod error;
 pub mod files;
 pub mod memtable;

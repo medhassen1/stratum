@@ -47,9 +47,20 @@ mod tests {
     #[test]
     fn build_and_read_back_every_key() {
         let path = temp_file("roundtrip");
-        let summary = build(&path, 1000, TableOptions { block_size: 512, bloom_bits_per_key: 10 });
+        let summary = build(
+            &path,
+            1000,
+            TableOptions {
+                block_size: 512,
+                bloom_bits_per_key: 10,
+            },
+        );
         assert_eq!(summary.num_entries, 1000);
-        assert!(summary.num_blocks > 10, "expected many blocks, got {}", summary.num_blocks);
+        assert!(
+            summary.num_blocks > 10,
+            "expected many blocks, got {}",
+            summary.num_blocks
+        );
         assert_eq!(summary.first_key.as_deref(), Some(b"key-000000" as &[u8]));
         assert_eq!(summary.last_key.as_deref(), Some(b"key-000999" as &[u8]));
 
@@ -59,7 +70,10 @@ mod tests {
         assert_eq!(t.file_size(), summary.file_size);
         for i in 0..1000 {
             let key = format!("key-{i:06}");
-            let got = t.get(key.as_bytes()).unwrap().unwrap_or_else(|| panic!("missing {key}"));
+            let got = t
+                .get(key.as_bytes())
+                .unwrap()
+                .unwrap_or_else(|| panic!("missing {key}"));
             if i % 10 == 3 {
                 assert_eq!(got, Entry::Tombstone);
             } else {
@@ -85,10 +99,20 @@ mod tests {
     #[test]
     fn works_without_bloom_filter() {
         let path = temp_file("nobloom");
-        build(&path, 50, TableOptions { block_size: 4096, bloom_bits_per_key: 0 });
+        build(
+            &path,
+            50,
+            TableOptions {
+                block_size: 4096,
+                bloom_bits_per_key: 0,
+            },
+        );
         let mut t = Table::open(&path).unwrap();
         assert!(t.may_contain(b"anything"));
-        assert_eq!(t.get(b"key-000007").unwrap(), Some(Entry::Value(b"value-7".to_vec())));
+        assert_eq!(
+            t.get(b"key-000007").unwrap(),
+            Some(Entry::Value(b"value-7".to_vec()))
+        );
         assert_eq!(t.get(b"nope").unwrap(), None);
     }
 
@@ -98,14 +122,19 @@ mod tests {
         build(&path, 500, TableOptions::default());
         let t = Table::open(&path).unwrap();
         assert!(t.may_contain(b"key-000123"));
-        let misses = (0..1000).filter(|i| !t.may_contain(format!("absent-{i}").as_bytes())).count();
+        let misses = (0..1000)
+            .filter(|i| !t.may_contain(format!("absent-{i}").as_bytes()))
+            .count();
         assert!(misses > 950, "bloom rejected only {misses}/1000");
     }
 
     #[test]
     fn empty_table() {
         let path = temp_file("empty");
-        let summary = TableBuilder::create(&path, TableOptions::default()).unwrap().finish().unwrap();
+        let summary = TableBuilder::create(&path, TableOptions::default())
+            .unwrap()
+            .finish()
+            .unwrap();
         assert_eq!(summary.num_entries, 0);
         assert_eq!(summary.first_key, None);
         let mut t = Table::open(&path).unwrap();
@@ -135,7 +164,14 @@ mod tests {
     #[test]
     fn detects_truncated_and_corrupted_files() {
         let path = temp_file("corrupt");
-        build(&path, 200, TableOptions { block_size: 256, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            200,
+            TableOptions {
+                block_size: 256,
+                bloom_bits_per_key: 10,
+            },
+        );
         let original = fs::read(&path).unwrap();
 
         fs::write(&path, &original[..original.len() - 1]).unwrap();

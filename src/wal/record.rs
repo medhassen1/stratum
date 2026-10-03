@@ -37,7 +37,9 @@ impl Kind {
         match v {
             1 => Ok(Kind::Put),
             2 => Ok(Kind::Delete),
-            other => Err(Error::corruption(format!("unknown wal record kind {other}"))),
+            other => Err(Error::corruption(format!(
+                "unknown wal record kind {other}"
+            ))),
         }
     }
 }
@@ -115,7 +117,9 @@ impl Record {
                 let value = r.bytes()?.to_vec();
                 Record::Put { key, value }
             }
-            Kind::Delete => Record::Delete { key: r.bytes()?.to_vec() },
+            Kind::Delete => Record::Delete {
+                key: r.bytes()?.to_vec(),
+            },
         };
         if !r.is_empty() {
             return Err(Error::corruption("trailing bytes in wal record"));
@@ -135,12 +139,21 @@ mod tests {
     use super::*;
 
     fn put(k: &str, v: &str) -> Record {
-        Record::Put { key: k.into(), value: v.into() }
+        Record::Put {
+            key: k.into(),
+            value: v.into(),
+        }
     }
 
     #[test]
     fn round_trips_put_and_delete() {
-        for rec in [put("k", "v"), put("", ""), Record::Delete { key: b"gone".to_vec() }] {
+        for rec in [
+            put("k", "v"),
+            put("", ""),
+            Record::Delete {
+                key: b"gone".to_vec(),
+            },
+        ] {
             let mut buf = Vec::new();
             rec.encode(&mut buf);
             assert_eq!(buf.len(), rec.encoded_len());
@@ -167,7 +180,10 @@ mod tests {
         let mut buf = Vec::new();
         put("key", "value").encode(&mut buf);
         for cut in 0..buf.len() {
-            assert!(Record::decode(&buf[..cut]).unwrap().is_none(), "cut at {cut}");
+            assert!(
+                Record::decode(&buf[..cut]).unwrap().is_none(),
+                "cut at {cut}"
+            );
         }
     }
 
