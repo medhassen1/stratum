@@ -233,3 +233,47 @@ fn large_values_and_binary_keys() {
     assert_eq!(db.get(&[0u8]).unwrap(), Some(b"zero".to_vec()));
     assert_eq!(db.get(&[0u8, 0xFF]).unwrap(), None);
 }
+
+#[test]
+fn write_batch_applies_all_operations() {
+    let dir = temp_dir("batch");
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    db.put(b"to-delete", b"x").unwrap();
+    let mut batch = stratum::WriteBatch::new();
+    batch.put(b"a", b"1").put(b"b", b"2").delete(b"to-delete");
+    db.write(&batch).unwrap();
+    assert_eq!(db.get(b"a").unwrap(), Some(b"1".to_vec()));
+    assert_eq!(db.get(b"b").unwrap(), Some(b"2".to_vec()));
+    assert_eq!(db.get(b"to-delete").unwrap(), None);
+    let s = db.stats();
+    assert_eq!((s.puts, s.deletes), (3, 1));
+    db.write(&stratum::WriteBatch::new()).unwrap();
+}
+
+#[test]
+fn write_batch_rejects_bad_keys_before_writing_anything() {
+    let dir = temp_dir("batch-bad");
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    let mut batch = stratum::WriteBatch::new();
+    batch.put(b"ok", b"1").put(b"", b"bad");
+    assert!(db.write(&batch).is_err());
+    assert_eq!(db.get(b"ok").unwrap(), None);
+    assert_eq!(db.stats().wal_bytes, 0);
+}
+
+#[test]
+fn write_batch_survives_reopen() {
+    let dir = temp_dir("batch-reopen");
+    {
+        let mut db = Db::open(&dir, Options::default()).unwrap();
+        let mut batch = stratum::WriteBatch::new();
+        for i in 0..20u8 {
+            batch.put(&[i], &[i, i]);
+        }
+        db.write(&batch).unwrap();
+        db.close().unwrap();
+    }
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    assert_eq!(db.stats().recovered_records, 20);
+    assert_eq!(db.get(&[7]).unwrap(), Some(vec![7, 7]));
+}
