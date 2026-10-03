@@ -144,6 +144,16 @@ impl Db {
         &self.dir
     }
 
+    /// The options this handle was opened with.
+    pub fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// Location of the current write-ahead log.
+    pub fn wal_path(&self) -> PathBuf {
+        wal_path(&self.dir)
+    }
+
     fn check_key(key: &[u8]) -> Result<()> {
         if key.is_empty() {
             return Err(Error::invalid("key must not be empty"));
