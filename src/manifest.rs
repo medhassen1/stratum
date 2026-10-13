@@ -84,8 +84,6 @@ impl TableMeta {
             largest,
         })
     }
-
-    // @@META_IMPL
 }
 
 /// The full set of live tables plus the counters that must survive restarts.
@@ -274,8 +272,6 @@ impl Manifest {
             Err(e) => Err(e.into()),
         }
     }
-
-    // @@MANIFEST_IMPL
 }
 
 /// Make a rename or file creation in `dir` durable.
@@ -450,6 +446,4 @@ mod tests {
         fs::write(dir.join(MANIFEST_NAME), bytes).unwrap();
         assert!(Manifest::load(&dir).unwrap_err().is_corruption());
     }
-
-    // @@MANIFEST_TESTS
 }

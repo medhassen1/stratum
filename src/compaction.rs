@@ -44,8 +44,6 @@ impl Task {
         let hi = self.all_tables().map(|t| &t.largest).max()?.clone();
         Some((lo, hi))
     }
-
-    // @@TASK_IMPL
 }
 
 fn overlapping(manifest: &Manifest, level: u32, lo: &[u8], hi: &[u8]) -> Vec<TableMeta> {
@@ -136,8 +134,6 @@ pub fn is_bottommost(manifest: &Manifest, output_level: u32, lo: &[u8], hi: &[u8
         .iter()
         .all(|t| t.level <= output_level || !t.overlaps(lo, hi))
 }
-
-// @@PLANNER
 
 #[cfg(test)]
 mod tests {
@@ -258,6 +254,4 @@ mod tests {
         assert!(is_bottommost(&m, 2, b"a", b"z"));
         assert!(is_bottommost(&Manifest::new(), 1, b"a", b"z"));
     }
-
-    // @@COMPACTION_TESTS
 }
