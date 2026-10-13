@@ -183,3 +183,17 @@ fn old_inputs_left_behind_by_a_finished_compaction_are_cleaned_up() {
     assert_eq!(db.dump().unwrap(), expected);
     assert_eq!(names(&dir, ".sst").len(), db.stats().num_tables);
 }
+
+#[test]
+fn outputs_of_an_unfinished_compaction_are_discarded() {
+    let dir = temp_dir("rec-compaction-outputs");
+    let expected = populate(&dir);
+    let live = names(&dir, ".sst");
+    // The compaction wrote new files but died before committing the manifest.
+    for n in 700..704 {
+        fs::copy(dir.join(&live[0]), dir.join(format!("{n:06}.sst"))).unwrap();
+    }
+    let mut db = Db::open(&dir, opts()).unwrap();
+    assert_eq!(db.stats().orphans_removed, 4);
+    assert_eq!(db.dump().unwrap(), expected);
+}
