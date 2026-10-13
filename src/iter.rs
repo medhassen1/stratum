@@ -175,6 +175,7 @@ impl Iterator for Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
 
     fn v(s: &str) -> Entry {
         Entry::Value(s.as_bytes().to_vec())
@@ -228,6 +229,38 @@ mod tests {
         assert!(merged(vec![]).is_empty());
         assert!(merged(vec![src(&[]), src(&[])]).is_empty());
         assert_eq!(merged(vec![src(&[]), src(&[("x", Some("1"))])]), vec![pair("x", Some("1"))]);
+    }
+
+    #[test]
+    fn errors_are_reported_once_then_the_stream_ends() {
+        let failing: Source = Box::new(vec![Ok((b"a".to_vec(), v("1"))), Err(Error::corruption("boom"))].into_iter());
+        let mut it = MergeIter::new(vec![failing, src(&[("b", Some("2"))])]);
+        assert!(it.next().unwrap().is_ok());
+        assert!(it.next().unwrap().unwrap_err().is_corruption());
+        assert!(it.next().is_none());
+    }
+
+    #[test]
+    fn scan_hides_tombstones_and_shadowed_values() {
+        let scan = Scan::new(vec![src(&[("a", None), ("b", Some("new"))]), src(&[("a", Some("old")), ("b", Some("old")), ("c", Some("c"))])]);
+        let out = scan.collect_pairs().unwrap();
+        assert_eq!(out, vec![(b"b".to_vec(), b"new".to_vec()), (b"c".to_vec(), b"c".to_vec())]);
+    }
+
+    #[test]
+    fn scan_limit_counts_only_live_entries() {
+        let sources = || vec![src(&[("a", None), ("b", Some("1")), ("c", None), ("d", Some("2")), ("e", Some("3"))])];
+        let keys = |s: Scan| -> Vec<Vec<u8>> { s.map(|r| r.unwrap().0).collect() };
+        assert_eq!(keys(Scan::new(sources()).limit(2)), vec![b"b".to_vec(), b"d".to_vec()]);
+        assert!(keys(Scan::new(sources()).limit(0)).is_empty());
+        assert_eq!(keys(Scan::new(sources()).limit(99)).len(), 3);
+    }
+
+    #[test]
+    fn scan_can_be_reversed() {
+        let scan = Scan::new(vec![src(&[("a", Some("1")), ("b", Some("2")), ("c", Some("3"))])]);
+        let keys: Vec<Vec<u8>> = scan.collect_reversed().unwrap().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, vec![b"c".to_vec(), b"b".to_vec(), b"a".to_vec()]);
     }
 
     // @@ITER_TESTS
