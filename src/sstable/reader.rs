@@ -144,6 +144,22 @@ impl Table {
         Ok(out)
     }
 
+    /// Number the cache knows this table by.
+    pub fn id(&self) -> u64 {
+        self.inner.id
+    }
+
+    /// Smallest key in the table, read from its first block.
+    pub fn first_key(&self) -> Result<Option<Vec<u8>>> {
+        match self.inner.index.handles().first() {
+            None => Ok(None),
+            Some(h) => {
+                let block = self.read_block(h)?;
+                Ok(block.entries()?.into_iter().next().map(|(k, _)| k))
+            }
+        }
+    }
+
     // @@TABLE_IMPL
 }
 
