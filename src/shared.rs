@@ -21,7 +21,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::batch::WriteBatch;
-use crate::db::Db;
+use crate::db::{CompactionReport, Db, Stats};
 use crate::error::{Error, Result};
 use crate::iter::Scan;
 use crate::options::Options;
@@ -113,7 +113,7 @@ impl Core {
             }
         }
         while !self.is_shutting_down() {
-            if self.compact_one()?.is_none() {
+            if self.compact_one(true)?.is_none() {
                 break;
             }
         }
@@ -121,7 +121,7 @@ impl Core {
     }
 
     /// Plan, merge and install one compaction. The merge holds no db lock.
-    fn compact_one(&self) -> Result<Option<()>> {
+    fn compact_one(&self, background: bool) -> Result<Option<()>> {
         let _guard = lock(&self.maintenance);
         let Some(job) = read(&self.db).plan_compaction()? else {
             return Ok(None);
@@ -129,7 +129,9 @@ impl Core {
         let output = job.run()?;
         let mut db = write(&self.db);
         db.install_compaction(&job, output)?;
-        db.note_background_compaction();
+        if background {
+            db.note_background_compaction();
+        }
         Ok(Some(()))
     }
 }
@@ -310,6 +312,60 @@ impl SharedDb {
     /// Every entry in key order.
     pub fn dump(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         read(&self.core.db).dump()
+    }
+
+    /// Write the memtable to a level 0 table now, then let the worker compact.
+    pub fn flush(&self) -> Result<()> {
+        self.core.check_writable()?;
+        write(&self.core.db).flush()?;
+        self.core.notify();
+        Ok(())
+    }
+
+    /// Run every pending compaction on the calling thread; returns how many
+    /// ran. The merges themselves do not block readers or writers.
+    pub fn compact(&self) -> Result<usize> {
+        self.core.check_writable()?;
+        let mut ran = 0;
+        while self.core.compact_one(false)?.is_some() {
+            ran += 1;
+        }
+        Ok(ran)
+    }
+
+    /// Flush, then merge everything into the bottom level. Unlike
+    /// [`SharedDb::compact`] this holds the write lock for the whole merge.
+    pub fn compact_all(&self) -> Result<Option<CompactionReport>> {
+        self.core.check_writable()?;
+        let _guard = lock(&self.core.maintenance);
+        write(&self.core.db).compact_all()
+    }
+
+    /// Counters and sizes, including the background worker's.
+    pub fn stats(&self) -> Stats {
+        read(&self.core.db).stats()
+    }
+
+    /// The database's logical clock.
+    pub fn sequence(&self) -> u64 {
+        read(&self.core.db).sequence()
+    }
+
+    /// Force buffered log writes to disk.
+    pub fn sync(&self) -> Result<()> {
+        write(&self.core.db).sync()
+    }
+
+    /// The message of the first background failure, if one is outstanding.
+    /// While it is set, writes return [`Error::Background`].
+    pub fn background_error(&self) -> Option<String> {
+        lock(&self.core.error).clone()
+    }
+
+    /// Forget an outstanding background failure and let the worker retry.
+    pub fn clear_background_error(&self) {
+        *lock(&self.core.error) = None;
+        self.core.notify();
     }
 
     /// Stop the background worker and make buffered writes durable. Further

@@ -62,7 +62,7 @@ pub mod sstable;
 pub mod wal;
 
 pub use batch::WriteBatch;
-pub use db::{Db, Stats, TableInfo};
+pub use db::{CompactionReport, Db, Stats, TableInfo};
 pub use error::{Error, Result};
 pub use iter::Scan;
 pub use manifest::{Manifest, TableMeta};
