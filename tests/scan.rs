@@ -101,3 +101,60 @@ fn scan_limit_stops_early() {
     assert_eq!(got, ["key-0001", "key-0002", "key-0003"]);
 }
 
+#[test]
+fn prefix_scans_use_the_next_prefix_as_bound() {
+    let dir = temp_dir("scan-prefix");
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    for k in ["user:1", "user:2", "user:3", "users", "usev", "uses", "post:1"] {
+        db.put(k.as_bytes(), b"x").unwrap();
+    }
+    assert_eq!(keys(db.scan_prefix(b"user:").unwrap()), ["user:1", "user:2", "user:3"]);
+    assert_eq!(keys(db.scan_prefix(b"user").unwrap()), ["user:1", "user:2", "user:3", "users"]);
+    assert!(keys(db.scan_prefix(b"nothing").unwrap()).is_empty());
+    assert_eq!(keys(db.scan_prefix(b"").unwrap()).len(), 7);
+}
+
+#[test]
+fn prefix_end_handles_carry_and_unbounded_prefixes() {
+    assert_eq!(Db::prefix_end(b"abc"), Some(b"abd".to_vec()));
+    assert_eq!(Db::prefix_end(&[0x61, 0xFF]), Some(vec![0x62]));
+    assert_eq!(Db::prefix_end(&[0xFF, 0xFF]), None);
+    assert_eq!(Db::prefix_end(b""), None);
+}
+
+#[test]
+fn prefix_scan_with_high_bytes_has_no_upper_bound() {
+    let dir = temp_dir("scan-prefix-ff");
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    db.put(&[0xFF, 0xFF], b"a").unwrap();
+    db.put(&[0xFF, 0xFF, 0x01], b"b").unwrap();
+    db.put(&[0xFE], b"c").unwrap();
+    assert_eq!(db.scan_prefix(&[0xFF, 0xFF]).unwrap().count(), 2);
+}
+
+#[test]
+fn reverse_scan_returns_descending_keys() {
+    let dir = temp_dir("scan-reverse");
+    let mut db = Db::open(&dir, small()).unwrap();
+    fill(&mut db, 40);
+    db.delete(b"key-0038").unwrap();
+    let rows = db.scan_reverse(Some(b"key-0035"), None).unwrap();
+    let got: Vec<String> = rows.into_iter().map(|(k, _)| String::from_utf8(k).unwrap()).collect();
+    assert_eq!(got, ["key-0039", "key-0037", "key-0036", "key-0035"]);
+}
+
+#[test]
+fn a_scan_is_a_snapshot_unaffected_by_later_writes() {
+    let dir = temp_dir("scan-snapshot");
+    let mut db = Db::open(&dir, small()).unwrap();
+    fill(&mut db, 30);
+    let scan = db.scan(None, None).unwrap();
+    db.put(b"key-9999", b"late").unwrap();
+    db.delete(b"key-0000").unwrap();
+    db.flush().unwrap();
+    let got = keys(scan);
+    assert_eq!(got.len(), 30);
+    assert_eq!(got[0], "key-0000");
+    assert!(!got.contains(&"key-9999".to_string()));
+}
+
