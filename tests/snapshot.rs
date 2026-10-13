@@ -87,3 +87,29 @@ fn snapshot_survives_compaction_deleting_its_files() {
     }
     assert_eq!(snap.table_count(), 3);
 }
+
+#[test]
+fn snapshot_scans_are_frozen() {
+    let dir = temp_dir("snap-scan");
+    let mut db = Db::open(&dir, manual()).unwrap();
+    for k in ["a1", "a2", "b1", "b2"] {
+        db.put(k.as_bytes(), b"old").unwrap();
+    }
+    db.flush().unwrap();
+    db.put(b"a3", b"mem").unwrap();
+    let snap = db.snapshot();
+
+    db.delete(b"a1").unwrap();
+    db.put(b"a2", b"changed").unwrap();
+    db.put(b"a0", b"added").unwrap();
+    db.flush().unwrap();
+
+    let rows = snap.scan_prefix(b"a").unwrap().collect_pairs().unwrap();
+    let keys: Vec<&[u8]> = rows.iter().map(|(k, _)| k.as_slice()).collect();
+    assert_eq!(keys, vec![b"a1" as &[u8], b"a2", b"a3"]);
+    assert_eq!(rows[1].1, b"old");
+
+    let live = db.scan_prefix(b"a").unwrap().collect_pairs().unwrap();
+    let keys: Vec<&[u8]> = live.iter().map(|(k, _)| k.as_slice()).collect();
+    assert_eq!(keys, vec![b"a0" as &[u8], b"a2", b"a3"]);
+}
