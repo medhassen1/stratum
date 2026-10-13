@@ -156,8 +156,10 @@ impl Db {
         }
 
         let lock = DirLock::acquire(&dir)?;
-        let mut stats = Stats::default();
-        stats.temp_files_removed = remove_temp_files(&dir)?;
+        let mut stats = Stats {
+            temp_files_removed: remove_temp_files(&dir)?,
+            ..Stats::default()
+        };
         let cache = BlockCache::new(options.block_cache_bytes);
         let (manifest, tables) = load_version(&dir, &cache, &mut stats)?;
         let mut mem = MemTable::new();
@@ -419,7 +421,9 @@ impl Db {
         s.table_entries = self.tables.iter().map(|t| t.table.num_entries()).sum();
         s.manifest_generation = self.manifest.generation;
         let levels = self.manifest.max_level() as usize + 1;
-        s.tables_per_level = (0..levels as u32).map(|l| self.manifest.level_tables(l).len()).collect();
+        s.tables_per_level = (0..levels as u32)
+            .map(|l| self.manifest.level_tables(l).len())
+            .collect();
         let cache = self.cache.stats();
         s.cache_hits = cache.hits;
         s.cache_misses = cache.misses;
@@ -431,8 +435,11 @@ impl Db {
     /// so the scan does not borrow the database), then each live table.
     fn scan_sources(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> Vec<Source> {
         let mut sources: Vec<Source> = Vec::with_capacity(self.tables.len() + 1);
-        let snapshot: Vec<(Vec<u8>, Entry)> =
-            self.mem.range(start, end).map(|(k, e)| (k.to_vec(), e.clone())).collect();
+        let snapshot: Vec<(Vec<u8>, Entry)> = self
+            .mem
+            .range(start, end)
+            .map(|(k, e)| (k.to_vec(), e.clone()))
+            .collect();
         sources.push(source_from_vec(snapshot));
         for live in &self.tables {
             // Skip tables whose key range cannot intersect the request.
@@ -480,7 +487,11 @@ impl Db {
 
     /// Live entries in `[start, end)` from largest key to smallest. Collects
     /// the whole range into memory first, so bound the range when it is large.
-    pub fn scan_reverse(&mut self, start: Option<&[u8]>, end: Option<&[u8]>) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    pub fn scan_reverse(
+        &mut self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         self.scan(start, end)?.collect_reversed()
     }
 
@@ -516,7 +527,8 @@ impl Db {
         let Some((lo, hi)) = task.key_range() else {
             return Err(Error::invalid("compaction task has no tables"));
         };
-        let drop_tombstones = compaction::is_bottommost(&self.manifest, task.output_level, &lo, &hi);
+        let drop_tombstones =
+            compaction::is_bottommost(&self.manifest, task.output_level, &lo, &hi);
         let mut report = CompactionReport {
             input_level: task.level,
             output_level: task.output_level,
@@ -561,7 +573,10 @@ impl Db {
         report.tables_out = fresh.len();
 
         let obsolete = task.obsolete_numbers();
-        self.commit(&VersionEdit { added, removed: obsolete.clone() })?;
+        self.commit(&VersionEdit {
+            added,
+            removed: obsolete.clone(),
+        })?;
         self.tables.retain(|l| !obsolete.contains(&l.meta.number));
         self.tables.extend(fresh);
         self.sort_tables();
@@ -596,7 +611,8 @@ impl Db {
             }
             if current.is_none() {
                 let number = self.manifest.allocate_file_number();
-                let builder = TableBuilder::create(sst_path(&self.dir, number), self.options.table.clone())?;
+                let builder =
+                    TableBuilder::create(sst_path(&self.dir, number), self.options.table.clone())?;
                 current = Some((number, builder));
             }
             let (number, builder) = current.as_mut().expect("builder was just created");
@@ -620,7 +636,9 @@ impl Db {
     fn maybe_compact(&mut self) -> Result<usize> {
         let mut ran = 0;
         while ran < 64 {
-            let Some(task) = compaction::pick(&self.manifest, &self.options) else { break };
+            let Some(task) = compaction::pick(&self.manifest, &self.options) else {
+                break;
+            };
             self.run_compaction(task)?;
             ran += 1;
         }
