@@ -119,3 +119,29 @@ fn keys_version_and_sync_flag() {
     assert_eq!(stratum(&dir, &["del", "y"]).0, 0);
     assert_eq!(stratum(&dir, &["keys"]).1, "z\n");
 }
+
+fn seed(dir: &std::path::Path) {
+    let input = dir.join("seed.txt");
+    let text: String = (0..60)
+        .map(|i| format!("user:{i:03}={}\n", i * 2))
+        .collect::<String>()
+        + "post:001=hello\npost:002=world\n";
+    std::fs::write(&input, text).unwrap();
+    assert_eq!(stratum(dir, &["import", input.to_str().unwrap()]).0, 0);
+}
+
+#[test]
+fn scan_prints_a_bounded_range() {
+    let dir = temp_dir("cli-scan");
+    seed(&dir);
+    let (code, out, err) = stratum(&dir, &["scan", "--from", "user:010", "--to", "user:013"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "user:010=20\nuser:011=22\nuser:012=24\n");
+    let (_, out, _) = stratum(&dir, &["scan", "--prefix", "post:", "--keys-only"]);
+    assert_eq!(out, "post:001\npost:002\n");
+    let (_, out, _) = stratum(
+        &dir,
+        &["scan", "--prefix", "user:05", "--limit", "2", "--reverse"],
+    );
+    assert_eq!(out, "user:059=118\nuser:058=116\n");
+}
