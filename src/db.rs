@@ -336,24 +336,7 @@ impl Db {
     /// Every live key and value in key order. Loads everything into memory,
     /// so it is meant for tooling and small databases.
     pub fn dump(&mut self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-        let mut merged: std::collections::BTreeMap<Vec<u8>, Entry> =
-            std::collections::BTreeMap::new();
-        // Oldest data first so newer entries overwrite it.
-        for live in self.tables.iter_mut().rev() {
-            for (k, e) in live.table.scan()? {
-                merged.insert(k, e);
-            }
-        }
-        for (k, e) in self.mem.iter() {
-            merged.insert(k.to_vec(), e.clone());
-        }
-        Ok(merged
-            .into_iter()
-            .filter_map(|(k, e)| match e {
-                Entry::Value(v) => Some((k, v)),
-                Entry::Tombstone => None,
-            })
-            .collect())
+        self.scan(None, None)?.collect_pairs()
     }
 
     /// Live SSTables, oldest first.
@@ -428,6 +411,31 @@ impl Db {
             }
         }
         Ok(Scan::new(self.scan_sources(start, end)))
+    }
+
+    /// Smallest key greater than every key starting with `prefix`, or `None`
+    /// when the prefix is all `0xFF` bytes (no upper bound exists).
+    pub fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
+        let mut end = prefix.to_vec();
+        while let Some(last) = end.pop() {
+            if last < 0xFF {
+                end.push(last + 1);
+                return Some(end);
+            }
+        }
+        None
+    }
+
+    /// Iterate live entries whose key starts with `prefix`.
+    pub fn scan_prefix(&mut self, prefix: &[u8]) -> Result<Scan> {
+        let end = Self::prefix_end(prefix);
+        self.scan(Some(prefix), end.as_deref())
+    }
+
+    /// Live entries in `[start, end)` from largest key to smallest. Collects
+    /// the whole range into memory first, so bound the range when it is large.
+    pub fn scan_reverse(&mut self, start: Option<&[u8]>, end: Option<&[u8]>) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.scan(start, end)?.collect_reversed()
     }
 
     // @@DB_IMPL
