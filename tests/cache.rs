@@ -111,3 +111,16 @@ fn compaction_evicts_blocks_of_deleted_tables() {
     );
     assert!(db.cache_stats().entries > 0);
 }
+
+#[test]
+fn stats_report_cache_counters() {
+    let dir = temp_dir("cache-stats");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    fill(&mut db, 100);
+    db.get(b"key-0001").unwrap();
+    db.get(b"key-0001").unwrap();
+    let s = db.stats();
+    assert!(s.cache_hits >= 1 && s.cache_misses >= 1);
+    assert!(s.cache_bytes > 0);
+    assert!(s.to_string().contains("block cache:"));
+}
