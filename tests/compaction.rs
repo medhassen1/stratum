@@ -124,3 +124,29 @@ fn automatic_compaction_keeps_level_zero_bounded() {
     );
     assert_eq!(db.len().unwrap(), 800);
 }
+
+#[test]
+fn oversized_levels_push_tables_down() {
+    let dir = temp_dir("compact-deeper");
+    let options = opts()
+        .l0_compaction_trigger(2)
+        .level_base_bytes(3000)
+        .level_multiplier(4);
+    let mut db = Db::open(&dir, options).unwrap();
+    for round in 0..6 {
+        load(&mut db, 0..400, &format!("r{round}"));
+    }
+    let s = db.stats();
+    assert!(
+        s.tables_per_level.len() >= 3,
+        "expected data below level 1: {s}"
+    );
+    assert!(db.manifest().tables.iter().any(|t| t.level >= 2));
+    for i in (0..400).step_by(37) {
+        let want = format!("r5-{i}").into_bytes();
+        assert_eq!(
+            db.get(format!("key-{i:04}").as_bytes()).unwrap(),
+            Some(want)
+        );
+    }
+}
