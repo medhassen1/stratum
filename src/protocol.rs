@@ -15,6 +15,10 @@
 //! convenience with `telnet` and `nc`, one inline line of space-separated
 //! words with optional quoting. See `docs/PROTOCOL.md`.
 
+use std::io::BufRead;
+
+use crate::error::{Error, Result};
+
 /// Longest header or inline line accepted.
 pub const MAX_LINE: usize = 64 * 1024;
 /// Largest bulk string accepted.
@@ -94,6 +98,132 @@ impl Value {
     }
 }
 
+/// Read one line, without its terminator. `Ok(None)` is a clean end of stream
+/// (no bytes at all); a stream that ends mid-line is a protocol error. Both
+/// `\r\n` and a bare `\n` end a line.
+pub fn read_line<R: BufRead>(r: &mut R) -> Result<Option<Vec<u8>>> {
+    let mut line = Vec::new();
+    loop {
+        let (consumed, found) = {
+            let buf = r.fill_buf()?;
+            if buf.is_empty() {
+                return if line.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(Error::protocol("stream ended in the middle of a line"))
+                };
+            }
+            match buf.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    line.extend_from_slice(&buf[..i]);
+                    (i + 1, true)
+                }
+                None => {
+                    line.extend_from_slice(buf);
+                    (buf.len(), false)
+                }
+            }
+        };
+        r.consume(consumed);
+        if line.len() > MAX_LINE {
+            return Err(Error::protocol(format!(
+                "line longer than {MAX_LINE} bytes"
+            )));
+        }
+        if found {
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(line));
+        }
+    }
+}
+
+fn parse_int(text: &[u8], what: &str) -> Result<i64> {
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(|t| t.parse::<i64>().ok())
+        .ok_or_else(|| Error::protocol(format!("bad {what}: {:?}", String::from_utf8_lossy(text))))
+}
+
+/// Read `len` bytes followed by the CRLF that closes a bulk string.
+fn read_bulk_body<R: BufRead>(r: &mut R, len: usize) -> Result<Vec<u8>> {
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body)
+        .map_err(|_| Error::protocol("stream ended inside a bulk string"))?;
+    let mut crlf = [0u8; 2];
+    r.read_exact(&mut crlf)
+        .map_err(|_| Error::protocol("stream ended inside a bulk string"))?;
+    if &crlf != b"\r\n" {
+        return Err(Error::protocol("bulk string is not followed by CRLF"));
+    }
+    Ok(body)
+}
+
+/// Parse a bulk header's length: `Some(n)` for a string, `None` for null.
+fn bulk_len(text: &[u8]) -> Result<Option<usize>> {
+    let n = parse_int(text, "bulk length")?;
+    if n == -1 {
+        return Ok(None);
+    }
+    if n < 0 {
+        return Err(Error::protocol("negative bulk length"));
+    }
+    if n as u64 > MAX_BULK as u64 {
+        return Err(Error::protocol(format!(
+            "bulk string larger than {MAX_BULK} bytes"
+        )));
+    }
+    Ok(Some(n as usize))
+}
+
+/// Read one complete value, as a client does with a reply. `Ok(None)` means
+/// the peer closed the connection cleanly before sending anything.
+pub fn read_value<R: BufRead>(r: &mut R) -> Result<Option<Value>> {
+    match read_line(r)? {
+        None => Ok(None),
+        Some(line) => parse_value(r, &line, 0).map(Some),
+    }
+}
+
+fn parse_value<R: BufRead>(r: &mut R, line: &[u8], depth: usize) -> Result<Value> {
+    let Some((&tag, rest)) = line.split_first() else {
+        return Err(Error::protocol("empty reply line"));
+    };
+    match tag {
+        b'+' => Ok(Value::Simple(String::from_utf8_lossy(rest).into_owned())),
+        b'-' => Ok(Value::Error(String::from_utf8_lossy(rest).into_owned())),
+        b':' => Ok(Value::Integer(parse_int(rest, "integer")?)),
+        b'$' => match bulk_len(rest)? {
+            None => Ok(Value::Null),
+            Some(len) => Ok(Value::Bulk(read_bulk_body(r, len)?)),
+        },
+        b'*' => {
+            let n = parse_int(rest, "array length")?;
+            if n == -1 {
+                return Ok(Value::Null);
+            }
+            if n < 0 || n as u64 > MAX_ARRAY as u64 {
+                return Err(Error::protocol("array length out of range"));
+            }
+            if depth >= MAX_DEPTH {
+                return Err(Error::protocol("arrays nested too deeply"));
+            }
+            let mut items = Vec::with_capacity((n as usize).min(1024));
+            for _ in 0..n {
+                let line =
+                    read_line(r)?.ok_or_else(|| Error::protocol("stream ended inside an array"))?;
+                items.push(parse_value(r, &line, depth + 1)?);
+            }
+            Ok(Value::Array(items))
+        }
+        other => Err(Error::protocol(format!(
+            "unknown type byte {:?}",
+            other as char
+        ))),
+    }
+}
+
 /// Simple strings and errors are single lines, so line breaks cannot appear in them.
 fn push_line(out: &mut Vec<u8>, text: &[u8]) {
     out.extend(
@@ -142,5 +272,100 @@ mod tests {
     fn optional_maps_none_to_null() {
         assert_eq!(Value::optional(None), Value::Null);
         assert_eq!(Value::optional(Some(b"x".to_vec())), Value::bulk("x"));
+    }
+
+    use std::io::Cursor;
+
+    fn parse(bytes: &[u8]) -> Result<Option<Value>> {
+        read_value(&mut Cursor::new(bytes.to_vec()))
+    }
+
+    fn roundtrip(v: Value) {
+        assert_eq!(parse(&v.to_bytes()).unwrap(), Some(v));
+    }
+
+    #[test]
+    fn values_survive_an_encode_decode_round_trip() {
+        roundtrip(Value::ok());
+        roundtrip(Value::error("ERR bad"));
+        roundtrip(Value::Integer(i64::MIN));
+        roundtrip(Value::Integer(7));
+        roundtrip(Value::Null);
+        roundtrip(Value::bulk(""));
+        roundtrip(Value::bulk(vec![0, 13, 10, 255, 36, 42]));
+        roundtrip(Value::Array(vec![]));
+        roundtrip(Value::Array(vec![
+            Value::bulk("k"),
+            Value::Null,
+            Value::Array(vec![Value::Integer(1), Value::Array(vec![Value::ok()])]),
+        ]));
+    }
+
+    #[test]
+    fn clean_eof_is_none_and_mid_line_eof_is_an_error() {
+        assert_eq!(parse(b"").unwrap(), None);
+        assert!(parse(b"+OK").unwrap_err().is_protocol());
+    }
+
+    #[test]
+    fn bare_newlines_are_accepted_as_line_ends() {
+        assert_eq!(parse(b"+OK\n").unwrap(), Some(Value::ok()));
+        assert_eq!(parse(b":5\n").unwrap(), Some(Value::Integer(5)));
+    }
+
+    #[test]
+    fn read_value_leaves_following_values_unread() {
+        let mut cur = Cursor::new(b"+A\r\n:2\r\n$1\r\nx\r\n".to_vec());
+        assert_eq!(
+            read_value(&mut cur).unwrap(),
+            Some(Value::Simple("A".into()))
+        );
+        assert_eq!(read_value(&mut cur).unwrap(), Some(Value::Integer(2)));
+        assert_eq!(read_value(&mut cur).unwrap(), Some(Value::bulk("x")));
+        assert_eq!(read_value(&mut cur).unwrap(), None);
+    }
+
+    #[test]
+    fn malformed_replies_are_protocol_errors() {
+        for bad in [
+            b"?what\r\n".as_slice(),
+            b":abc\r\n",
+            b":\r\n",
+            b"$-2\r\n",
+            b"$3\r\nabcd\r\n",
+            b"$3\r\nab",
+            b"$3\r\nabc",
+            b"*-2\r\n",
+            b"*2\r\n:1\r\n",
+            b"\r\n",
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert!(
+                err.is_protocol(),
+                "{:?} gave {err}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn limits_are_enforced() {
+        let huge = format!("${}\r\n", MAX_BULK + 1);
+        assert!(parse(huge.as_bytes()).unwrap_err().is_protocol());
+        let long_line = vec![b'+'; MAX_LINE + 10];
+        assert!(parse(&long_line).unwrap_err().is_protocol());
+        let too_many = format!("*{}\r\n", MAX_ARRAY + 1);
+        assert!(parse(too_many.as_bytes()).unwrap_err().is_protocol());
+        let mut deep = Vec::new();
+        for _ in 0..=MAX_DEPTH + 1 {
+            deep.extend_from_slice(b"*1\r\n");
+        }
+        deep.extend_from_slice(b":1\r\n");
+        assert!(parse(&deep).unwrap_err().is_protocol());
+    }
+
+    #[test]
+    fn null_array_decodes_as_null() {
+        assert_eq!(parse(b"*-1\r\n").unwrap(), Some(Value::Null));
     }
 }
