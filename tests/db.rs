@@ -351,3 +351,33 @@ fn counters_reset_on_reopen_but_sizes_persist() {
     let text = s.to_string();
     assert!(text.contains("sstables:           1"), "{text}");
 }
+
+#[test]
+fn sequence_counts_every_mutation() {
+    let dir = temp_dir("sequence");
+    let mut db = Db::open(&dir, Options::default()).unwrap();
+    assert_eq!(db.sequence(), 0);
+    db.put(b"a", b"1").unwrap();
+    db.delete(b"a").unwrap();
+    assert_eq!(db.sequence(), 2);
+    let mut batch = stratum::WriteBatch::new();
+    batch.put(b"b", b"2").put(b"c", b"3").delete(b"b");
+    db.write(&batch).unwrap();
+    assert_eq!(db.sequence(), 5);
+    db.get(b"a").unwrap();
+    db.flush().unwrap();
+    assert_eq!(db.sequence(), 5, "reads and flushes do not advance the clock");
+    assert_eq!(db.stats().sequence, 5);
+}
+
+#[test]
+fn sequence_restarts_at_zero_after_reopen() {
+    let dir = temp_dir("sequence-reopen");
+    {
+        let mut db = Db::open(&dir, Options::default()).unwrap();
+        db.put(b"a", b"1").unwrap();
+        db.close().unwrap();
+    }
+    let db = Db::open(&dir, Options::default()).unwrap();
+    assert_eq!(db.sequence(), 0);
+}
