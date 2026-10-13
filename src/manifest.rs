@@ -208,6 +208,24 @@ impl Manifest {
         n
     }
 
+    /// Apply `edit` in memory, failing without changes if it removes unknown tables.
+    pub fn apply(&mut self, edit: &VersionEdit) -> Result<()> {
+        for n in &edit.removed {
+            if self.table(*n).is_none() {
+                return Err(Error::corruption(format!("edit removes unknown table {n}")));
+            }
+        }
+        let mut next = self.clone();
+        next.tables.retain(|t| !edit.removed.contains(&t.number));
+        next.tables.extend(edit.added.iter().cloned());
+        next.next_file_number = next
+            .next_file_number
+            .max(edit.added.iter().map(|t| t.number + 1).max().unwrap_or(0));
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
     // @@MANIFEST_IMPL
 }
 
