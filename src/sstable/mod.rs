@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(summary.first_key.as_deref(), Some(b"key-000000" as &[u8]));
         assert_eq!(summary.last_key.as_deref(), Some(b"key-000999" as &[u8]));
 
-        let mut t = Table::open(&path).unwrap();
+        let t = Table::open(&path).unwrap();
         assert_eq!(t.num_entries(), 1000);
         assert_eq!(t.num_blocks(), summary.num_blocks);
         assert_eq!(t.file_size(), summary.file_size);
@@ -107,7 +107,7 @@ mod tests {
                 bloom_bits_per_key: 0,
             },
         );
-        let mut t = Table::open(&path).unwrap();
+        let t = Table::open(&path).unwrap();
         assert!(t.may_contain(b"anything"));
         assert_eq!(
             t.get(b"key-000007").unwrap(),
@@ -163,7 +163,7 @@ mod tests {
             },
         );
         let cache = BlockCache::new(1 << 20);
-        let mut t = Table::open_with(&path, 7, Some(cache.clone())).unwrap();
+        let t = Table::open_with(&path, 7, Some(cache.clone())).unwrap();
         assert_eq!(t.id(), 7);
         let first = t.get(b"key-000100").unwrap();
         assert_eq!(cache.stats().misses, 1);
@@ -356,7 +356,7 @@ mod tests {
         let mut flipped = original.clone();
         flipped[5] ^= 0xFF; // inside the first data block
         fs::write(&path, &flipped).unwrap();
-        let mut t = Table::open(&path).unwrap();
+        let t = Table::open(&path).unwrap();
         assert!(t.get(b"key-000000").unwrap_err().is_corruption());
     }
 }

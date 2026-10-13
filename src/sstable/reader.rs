@@ -129,7 +129,7 @@ impl Table {
     }
 
     /// Point lookup. `Ok(None)` means the table has no entry for `key`.
-    pub fn get(&mut self, key: &[u8]) -> Result<Option<Entry>> {
+    pub fn get(&self, key: &[u8]) -> Result<Option<Entry>> {
         if !self.may_contain(key) {
             return Ok(None);
         }
