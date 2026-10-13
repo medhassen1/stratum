@@ -206,3 +206,85 @@ fn compact_runs_pending_work_on_the_calling_thread() {
     assert!(ran + stats.background_compactions as usize >= 1, "{stats}");
     assert_eq!(db.get(b"k").unwrap(), Some(vec![3u8]));
 }
+
+#[test]
+fn data_survives_dropping_every_handle_and_reopening() {
+    let dir = temp_dir("reopen");
+    {
+        let db = SharedDb::open(&dir, Options::new().memtable_bytes(2048)).unwrap();
+        let clone = db.clone();
+        for i in 0..300u32 {
+            clone
+                .put(format!("key{i:04}").as_bytes(), &i.to_be_bytes())
+                .unwrap();
+        }
+        db.delete(b"key0007").unwrap();
+    }
+    // Dropping the last handle joined the worker and released the directory lock.
+    let db = SharedDb::open(&dir, Options::new().memtable_bytes(2048)).unwrap();
+    assert_eq!(db.get(b"key0007").unwrap(), None);
+    assert_eq!(
+        db.get(b"key0299").unwrap(),
+        Some(299u32.to_be_bytes().to_vec())
+    );
+    assert_eq!(db.dump().unwrap().len(), 299);
+}
+
+#[test]
+fn shutdown_stops_writes_but_not_reads_and_is_idempotent() {
+    let dir = temp_dir("shutdown");
+    let db = SharedDb::open(&dir, Options::default()).unwrap();
+    db.put(b"k", b"v").unwrap();
+    assert!(!db.is_closed());
+    db.shutdown().unwrap();
+    db.shutdown().unwrap();
+    assert!(db.is_closed());
+    assert!(db.put(b"k2", b"v").is_err());
+    assert!(db.delete(b"k").is_err());
+    assert!(db.flush().is_err());
+    assert_eq!(db.get(b"k").unwrap(), Some(b"v".to_vec()));
+    drop(db);
+    let db = SharedDb::open(&dir, Options::default()).unwrap();
+    assert_eq!(db.get(b"k").unwrap(), Some(b"v".to_vec()));
+}
+
+#[test]
+fn a_second_shared_open_of_the_same_directory_is_busy() {
+    let dir = temp_dir("busy");
+    let _first = SharedDb::open(&dir, Options::default()).unwrap();
+    let err = SharedDb::open(&dir, Options::default()).unwrap_err();
+    assert!(err.is_busy(), "{err}");
+}
+
+#[test]
+fn a_failed_background_flush_blocks_writes_until_cleared() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("bg-error");
+    let db = SharedDb::open(
+        &dir,
+        Options::new().memtable_bytes(2048).l0_compaction_trigger(0),
+    )
+    .unwrap();
+    // A directory we cannot create files in makes the next flush fail.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::File::create(dir.join("probe")).is_ok() {
+        // Running as a user that ignores permissions (e.g. root): nothing to test.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        return;
+    }
+    for i in 0..100u32 {
+        // Writes land in the WAL, which is already open, until the worker fails.
+        let _ = db.put(format!("key{i:04}").as_bytes(), &[1u8; 64]);
+    }
+    wait_for("the background error", || db.background_error().is_some());
+    let err = db.put(b"more", b"x").unwrap_err();
+    assert!(err.is_background(), "{err}");
+    assert!(db.get(b"key0000").unwrap().is_some(), "reads keep working");
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    db.clear_background_error();
+    assert!(db.background_error().is_none());
+    db.put(b"more", b"x").unwrap();
+    wait_for("the retried flush", || db.stats().background_flushes > 0);
+    assert_eq!(db.get(b"more").unwrap(), Some(b"x".to_vec()));
+}
