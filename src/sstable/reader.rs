@@ -13,6 +13,7 @@ use super::block::Block;
 use super::footer::{Footer, FOOTER_LEN};
 use super::index::{BlockHandle, Index};
 use crate::bloom::BloomFilter;
+use crate::cache::BlockCache;
 use crate::error::{Error, Result};
 use crate::memtable::Entry;
 
@@ -22,7 +23,26 @@ struct Inner {
     footer: Footer,
     index: Index,
     bloom: Option<BloomFilter>,
-    // @@INNER_FIELDS
+    /// Identifies this table's blocks in the shared cache.
+    id: u64,
+    cache: Option<BlockCache>,
+}
+
+impl Inner {
+    /// Fetch a data block, going through the shared cache when there is one.
+    fn read_block(&self, handle: &BlockHandle) -> Result<Arc<Block>> {
+        if let Some(cache) = &self.cache {
+            if let Some(hit) = cache.get(self.id, handle.offset) {
+                return Ok(hit);
+            }
+        }
+        let bytes = read_exact_at(&self.file, handle.offset, handle.len as usize)?;
+        let block = Arc::new(Block::parse(bytes)?);
+        if let Some(cache) = &self.cache {
+            cache.insert(self.id, handle.offset, Arc::clone(&block));
+        }
+        Ok(block)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +55,11 @@ pub struct Table {
 impl Table {
     /// Open a table, reading and validating its footer, index and bloom filter.
     pub fn open(path: impl AsRef<Path>) -> Result<Table> {
+        Self::open_with(path, 0, None)
+    }
+
+    /// Open a table whose blocks are cached under `id` in `cache`.
+    pub fn open_with(path: impl AsRef<Path>, id: u64, cache: Option<BlockCache>) -> Result<Table> {
         let path = path.as_ref().to_path_buf();
         let file = File::open(&path)?;
         let file_size = file.metadata()?.len();
@@ -55,7 +80,7 @@ impl Table {
             None
         };
 
-        let inner = Inner { file, footer, index, bloom };
+        let inner = Inner { file, footer, index, bloom, id, cache };
         Ok(Table { path, inner: Arc::new(inner), file_size })
     }
 
@@ -88,8 +113,7 @@ impl Table {
     }
 
     fn read_block(&self, handle: &BlockHandle) -> Result<Arc<Block>> {
-        let bytes = read_exact_at(&self.inner.file, handle.offset, handle.len as usize)?;
-        Ok(Arc::new(Block::parse(bytes)?))
+        self.inner.read_block(handle)
     }
 
     /// Point lookup. `Ok(None)` means the table has no entry for `key`.
