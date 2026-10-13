@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::memtable::Entry;
 
 /// One element of a sorted source.
@@ -26,6 +26,9 @@ pub struct MergeIter {
     heads: Vec<Option<(Vec<u8>, Entry)>>,
     primed: bool,
     failed: bool,
+    /// An error hit while advancing past an entry we are about to return;
+    /// reported on the following call so that entry is not lost.
+    pending: Option<Error>,
 }
 
 impl fmt::Debug for MergeIter {
@@ -42,7 +45,7 @@ impl MergeIter {
     /// `sources` must be ordered newest first.
     pub fn new(sources: Vec<Source>) -> Self {
         let heads = sources.iter().map(|_| None).collect();
-        MergeIter { sources, heads, primed: false, failed: false }
+        MergeIter { sources, heads, primed: false, failed: false, pending: None }
     }
 
     fn refill(&mut self, i: usize) -> Result<()> {
@@ -91,6 +94,10 @@ impl Iterator for MergeIter {
         if self.failed {
             return None;
         }
+        if let Some(e) = self.pending.take() {
+            self.failed = true;
+            return Some(Err(e));
+        }
         let step = (|| -> Result<Option<(Vec<u8>, Entry)>> {
             if !self.primed {
                 self.prime()?;
@@ -98,10 +105,15 @@ impl Iterator for MergeIter {
             let Some(winner) = self.smallest() else { return Ok(None) };
             let (key, entry) = self.heads[winner].take().expect("winner has a head");
             // Advance the winner and every older source holding the same key.
-            self.refill(winner)?;
+            let mut advance = |this: &mut Self, i: usize| {
+                if let Err(e) = this.refill(i) {
+                    this.pending.get_or_insert(e);
+                }
+            };
+            advance(self, winner);
             for i in winner + 1..self.heads.len() {
                 if self.heads[i].as_ref().is_some_and(|(k, _)| *k == key) {
-                    self.refill(i)?;
+                    advance(self, i);
                 }
             }
             Ok(Some((key, entry)))
@@ -175,7 +187,6 @@ impl Iterator for Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
 
     fn v(s: &str) -> Entry {
         Entry::Value(s.as_bytes().to_vec())
