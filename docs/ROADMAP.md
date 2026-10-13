@@ -13,10 +13,12 @@
 - [x] Randomised model-based tests, examples, CI workflow
 
 ## Day 2 — Iteration and compaction
-- [ ] Range scans across memtable and SSTables (merge iterator)
-- [ ] Manifest file tracking live SSTables and sequence numbers
-- [ ] Leveled compaction with size thresholds
-- [ ] Block cache
+- [x] Range scans across memtable and SSTables (merge iterator)
+- [x] Manifest file tracking live SSTables and next file number
+- [x] Leveled compaction with size thresholds
+- [x] Block cache with hit and miss statistics
+- [x] Prefix and reverse scans; `scan`, `compact` and `manifest` CLI commands
+- [x] Crash-shaped recovery tests and model tests covering scans and compaction
 
 ## Day 3 — Concurrency and server
 - [ ] Thread-safe `Db` with background flush and compaction threads
