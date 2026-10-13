@@ -56,6 +56,7 @@ pub mod lock;
 pub mod manifest;
 pub mod memtable;
 pub mod options;
+pub mod protocol;
 pub mod shared;
 pub mod snapshot;
 pub mod sstable;
