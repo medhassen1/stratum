@@ -152,3 +152,34 @@ fn a_crash_between_manifest_update_and_wal_reset_replays_harmlessly() {
     assert_eq!(db.get(b"k5").unwrap(), Some(b"newer".to_vec()));
     assert_eq!(db.get(b"k3").unwrap(), None);
 }
+
+#[test]
+fn old_inputs_left_behind_by_a_finished_compaction_are_cleaned_up() {
+    let dir = temp_dir("rec-compaction-leftovers");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    for i in 0..300u32 {
+        db.put(format!("key-{i:04}").as_bytes(), b"payload-payload")
+            .unwrap();
+    }
+    db.flush().unwrap();
+    let backup = temp_dir("rec-compaction-backup");
+    for name in names(&dir, ".sst") {
+        fs::copy(dir.join(&name), backup.join(&name)).unwrap();
+    }
+    let inputs = names(&backup, ".sst");
+    db.compact_all().unwrap();
+    let expected = db.dump().unwrap();
+    db.close().unwrap();
+
+    // A crash after the manifest swap but before the old files were unlinked.
+    for name in &inputs {
+        let target = dir.join(name);
+        if !target.exists() {
+            fs::copy(backup.join(name), target).unwrap();
+        }
+    }
+    let mut db = Db::open(&dir, opts()).unwrap();
+    assert_eq!(db.stats().orphans_removed, inputs.len());
+    assert_eq!(db.dump().unwrap(), expected);
+    assert_eq!(names(&dir, ".sst").len(), db.stats().num_tables);
+}
