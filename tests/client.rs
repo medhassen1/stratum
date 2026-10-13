@@ -4,7 +4,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use common::temp_dir;
-use stratum::client::Client;
+use stratum::client::{Client, ScanOptions};
 use stratum::{Options, Server, ServerHandle, SharedDb};
 
 struct Running {
@@ -48,5 +48,69 @@ fn basic_commands() {
     assert_eq!(c.delete(&[b"k", b"nope"]).unwrap(), 1);
     assert_eq!(c.get(b"k").unwrap(), None);
     c.quit().unwrap();
+    running.stop();
+}
+
+#[test]
+fn multi_get_and_multi_set() {
+    let running = start("c-multi");
+    let mut c = running.client();
+    c.multi_set(&[(b"a", b"1"), (b"b", b"2"), (b"c", b"3")])
+        .unwrap();
+    assert_eq!(
+        c.multi_get(&[b"c", b"x", b"a"]).unwrap(),
+        vec![Some(b"3".to_vec()), None, Some(b"1".to_vec())]
+    );
+    assert!(c.multi_get(&[]).is_err(), "MGET needs at least one key");
+    running.stop();
+}
+
+#[test]
+fn scan_with_every_option() {
+    let running = start("c-scan");
+    let mut c = running.client();
+    for (k, v) in [
+        ("a1", "1"),
+        ("a2", "2"),
+        ("b1", "3"),
+        ("b2", "4"),
+        ("c1", "5"),
+    ] {
+        c.set(k.as_bytes(), v.as_bytes()).unwrap();
+    }
+    let keys = |rows: Vec<Vec<u8>>| -> Vec<String> {
+        rows.into_iter()
+            .map(|k| String::from_utf8(k).unwrap())
+            .collect()
+    };
+    assert_eq!(c.scan(&ScanOptions::new()).unwrap().len(), 5);
+    assert_eq!(
+        keys(
+            c.scan_keys(&ScanOptions::new().from("a2").to("c1"))
+                .unwrap()
+        ),
+        ["a2", "b1", "b2"]
+    );
+    assert_eq!(
+        keys(c.scan_keys(&ScanOptions::new().prefix("b")).unwrap()),
+        ["b1", "b2"]
+    );
+    assert_eq!(
+        keys(c.scan_keys(&ScanOptions::new().limit(2)).unwrap()),
+        ["a1", "a2"]
+    );
+    assert_eq!(
+        keys(c.scan_keys(&ScanOptions::new().reverse().limit(2)).unwrap()),
+        ["c1", "b2"]
+    );
+    let rows = c.scan(&ScanOptions::new().prefix("a")).unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (b"a1".to_vec(), b"1".to_vec()),
+            (b"a2".to_vec(), b"2".to_vec())
+        ]
+    );
+    assert!(c.scan(&ScanOptions::new().prefix("a").from("b")).is_err());
     running.stop();
 }
