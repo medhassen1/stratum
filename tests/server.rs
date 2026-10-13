@@ -194,3 +194,24 @@ fn blank_inline_lines_are_ignored() {
     drop(c);
     running.stop();
 }
+
+#[test]
+fn large_values_cross_many_tcp_segments() {
+    let running = start("large");
+    let mut c = Raw::connect(&running);
+    let value: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    assert_eq!(c.call(&[b"SET", b"big", &value]), Value::ok());
+    assert_eq!(c.call(&[b"GET", b"big"]), Value::Bulk(value));
+    drop(c);
+    running.stop();
+}
+
+#[test]
+fn oversized_bulk_headers_are_refused_without_allocating() {
+    let running = start("oversized");
+    let mut c = Raw::connect(&running);
+    c.send_raw(b"*2\r\n$3\r\nSET\r\n$999999999999\r\n");
+    assert!(matches!(c.reply(), Value::Error(_)));
+    assert!(c.is_closed());
+    running.stop();
+}
