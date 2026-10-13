@@ -27,6 +27,24 @@ pub struct Task {
 }
 
 impl Task {
+    /// Every input table: the upper-level ones first, then the overlaps.
+    /// This is the precedence order for merging (earlier wins).
+    pub fn all_tables(&self) -> impl Iterator<Item = &TableMeta> {
+        self.inputs.iter().chain(self.overlaps.iter())
+    }
+
+    /// Numbers of every table the task will delete once it succeeds.
+    pub fn obsolete_numbers(&self) -> Vec<u64> {
+        self.all_tables().map(|t| t.number).collect()
+    }
+
+    /// Smallest and largest key touched by the task.
+    pub fn key_range(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let lo = self.all_tables().map(|t| &t.smallest).min()?.clone();
+        let hi = self.all_tables().map(|t| &t.largest).max()?.clone();
+        Some((lo, hi))
+    }
+
     // @@TASK_IMPL
 }
 
