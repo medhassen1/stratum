@@ -59,6 +59,10 @@ pub struct Stats {
     pub tables_per_level: Vec<usize>,
     /// Logical clock: mutations applied since this handle was opened.
     pub sequence: u64,
+    /// Memtable flushes done by a background thread.
+    pub background_flushes: u64,
+    /// Compactions done by a background thread.
+    pub background_compactions: u64,
     /// Block cache lookups that were served from memory.
     pub cache_hits: u64,
     /// Block cache lookups that went to disk.
@@ -100,6 +104,11 @@ impl std::fmt::Display for Stats {
         writeln!(f, "entries dropped:    {}", self.compaction_entries_dropped)?;
         writeln!(f, "tables per level:   {:?}", self.tables_per_level)?;
         writeln!(f, "sequence:           {}", self.sequence)?;
+        writeln!(
+            f,
+            "background work:    {} flushes, {} compactions",
+            self.background_flushes, self.background_compactions
+        )?;
         write!(
             f,
             "block cache:        {} hits, {} misses, {} bytes",
@@ -241,6 +250,9 @@ pub struct Db {
     gets: AtomicU64,
     /// Counts every put and delete applied since open; snapshots record it.
     sequence: u64,
+    /// When set, a background worker owns flushing and compaction: writes
+    /// never flush or compact inline.
+    background: bool,
     /// Held for the lifetime of the handle; released on drop.
     _lock: DirLock,
 }
@@ -303,6 +315,7 @@ impl Db {
             stats,
             gets: AtomicU64::new(0),
             sequence: 0,
+            background: false,
             _lock: lock,
         };
         if db.mem.approximate_size() >= db.options.memtable_bytes {
@@ -325,6 +338,29 @@ impl Db {
     /// session, not across restarts.
     pub fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    /// True when the memtable has reached its flush threshold.
+    pub(crate) fn needs_flush(&self) -> bool {
+        self.mem.approximate_size() >= self.options.memtable_bytes
+    }
+
+    /// Bytes buffered in the memtable.
+    pub(crate) fn memtable_bytes(&self) -> usize {
+        self.mem.approximate_size()
+    }
+
+    /// Hand flushing and compaction to a background worker (or take them back).
+    pub(crate) fn set_background(&mut self, on: bool) {
+        self.background = on;
+    }
+
+    pub(crate) fn note_background_flush(&mut self) {
+        self.stats.background_flushes += 1;
+    }
+
+    pub(crate) fn note_background_compaction(&mut self) {
+        self.stats.background_compactions += 1;
     }
 
     /// Freeze the current state for repeatable reads. Later writes, flushes
@@ -413,7 +449,7 @@ impl Db {
     }
 
     fn maybe_flush(&mut self) -> Result<()> {
-        if self.mem.approximate_size() >= self.options.memtable_bytes {
+        if !self.background && self.needs_flush() {
             self.flush()?;
         }
         Ok(())
@@ -459,7 +495,9 @@ impl Db {
         self.mem = Arc::new(MemTable::new());
         self.reset_wal()?;
         self.stats.flushes += 1;
-        self.maybe_compact()?;
+        if !self.background {
+            self.maybe_compact()?;
+        }
         Ok(())
     }
 
