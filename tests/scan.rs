@@ -47,3 +47,57 @@ fn scan_rejects_inverted_ranges() {
     assert!(db.scan(Some(b"b"), Some(b"a")).is_err());
 }
 
+#[test]
+fn scan_merges_memtable_and_many_tables() {
+    let dir = temp_dir("scan-merge");
+    let mut db = Db::open(&dir, small()).unwrap();
+    fill(&mut db, 300);
+    assert!(db.stats().num_tables >= 5, "need several tables, got {}", db.stats().num_tables);
+    let all = keys(db.scan(None, None).unwrap());
+    assert_eq!(all.len(), 300);
+    assert!(all.windows(2).all(|w| w[0] < w[1]));
+    let mid = keys(db.scan(Some(b"key-0100"), Some(b"key-0110")).unwrap());
+    assert_eq!(mid.len(), 10);
+    assert_eq!(mid[0], "key-0100");
+}
+
+#[test]
+fn newer_writes_and_deletes_override_older_tables_in_scans() {
+    let dir = temp_dir("scan-shadow");
+    let mut db = Db::open(&dir, small()).unwrap();
+    fill(&mut db, 50);
+    db.flush().unwrap();
+    db.put(b"key-0010", b"rewritten").unwrap();
+    db.delete(b"key-0011").unwrap();
+    db.flush().unwrap();
+    db.delete(b"key-0012").unwrap();
+    db.put(b"key-0013", b"in-memtable").unwrap();
+    let rows: Vec<(String, String)> = db
+        .scan(Some(b"key-0009"), Some(b"key-0015"))
+        .unwrap()
+        .map(|r| {
+            let (k, v) = r.unwrap();
+            (String::from_utf8(k).unwrap(), String::from_utf8(v).unwrap())
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("key-0009".into(), "v9".into()),
+            ("key-0010".into(), "rewritten".into()),
+            ("key-0013".into(), "in-memtable".into()),
+            ("key-0014".into(), "v14".into()),
+        ]
+    );
+}
+
+#[test]
+fn scan_limit_stops_early() {
+    let dir = temp_dir("scan-limit");
+    let mut db = Db::open(&dir, small()).unwrap();
+    fill(&mut db, 100);
+    db.delete(b"key-0000").unwrap();
+    let got = keys(db.scan(None, None).unwrap().limit(3));
+    assert_eq!(got, ["key-0001", "key-0002", "key-0003"]);
+}
+
