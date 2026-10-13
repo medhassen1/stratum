@@ -197,3 +197,22 @@ fn outputs_of_an_unfinished_compaction_are_discarded() {
     assert_eq!(db.stats().orphans_removed, 4);
     assert_eq!(db.dump().unwrap(), expected);
 }
+
+#[test]
+fn repeated_open_close_cycles_do_not_accumulate_files_or_generations() {
+    let dir = temp_dir("rec-cycles");
+    populate(&dir);
+    let files = names(&dir, ".sst");
+    let mut generation = None;
+    for _ in 0..5 {
+        let db = Db::open(&dir, opts()).unwrap();
+        let g = db.stats().manifest_generation;
+        assert_eq!(
+            *generation.get_or_insert(g),
+            g,
+            "opening must not rewrite the manifest"
+        );
+        db.close().unwrap();
+        assert_eq!(names(&dir, ".sst"), files);
+    }
+}
