@@ -288,3 +288,19 @@ fn a_failed_background_flush_blocks_writes_until_cleared() {
     wait_for("the retried flush", || db.stats().background_flushes > 0);
     assert_eq!(db.get(b"more").unwrap(), Some(b"x".to_vec()));
 }
+
+#[test]
+fn buffered_log_bytes_reach_the_os_within_a_tick() {
+    let dir = temp_dir("log-tick");
+    let db = SharedDb::open(&dir, Options::default()).unwrap();
+    db.put(b"k", b"v").unwrap();
+    let wal = dir.join("wal.log");
+    wait_for("the log to be flushed", || {
+        std::fs::metadata(&wal)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    });
+    // A second process could now replay it even if this one were killed.
+    let replay = stratum::wal::read_all(&wal).unwrap();
+    assert_eq!(replay.records.len(), 1);
+}

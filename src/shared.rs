@@ -147,6 +147,11 @@ fn worker(core: Arc<Core>) {
                     .unwrap_or_else(|e| e.into_inner());
                 signal = guard;
                 if timeout.timed_out() {
+                    // Idle tick: push buffered log bytes to the OS so a killed
+                    // process loses at most one tick of writes.
+                    drop(signal);
+                    let _ = write(&core.db).flush_log();
+                    signal = lock(&core.signal);
                     break;
                 }
             }

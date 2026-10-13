@@ -532,6 +532,12 @@ impl Db {
         Ok(())
     }
 
+    /// Hand buffered log writes to the operating system without forcing them
+    /// to disk. They then survive the process dying, though not power loss.
+    pub fn flush_log(&mut self) -> Result<()> {
+        self.wal.flush()
+    }
+
     /// Force buffered log writes to disk regardless of the configured sync mode.
     pub fn sync(&mut self) -> Result<()> {
         self.wal.sync()
