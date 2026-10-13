@@ -188,8 +188,6 @@ impl Table {
             done: false,
         }
     }
-
-    // @@TABLE_IMPL
 }
 
 /// Streaming iterator over a key range of one table.
@@ -254,8 +252,6 @@ impl Iterator for TableIter {
         }
     }
 }
-
-// @@READER_TYPES
 
 fn read_exact_at(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];

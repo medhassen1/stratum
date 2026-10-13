@@ -667,8 +667,6 @@ impl Db {
         self.run_compaction(task).map(Some)
     }
 
-    // @@DB_IMPL
-
     /// Flush buffered writes; called automatically on drop.
     pub fn close(mut self) -> Result<()> {
         self.wal.flush()
