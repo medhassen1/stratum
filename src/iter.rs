@@ -54,6 +54,33 @@ impl MergeIter {
         Ok(())
     }
 
+    /// Pull the first element of every source.
+    fn prime(&mut self) -> Result<()> {
+        for i in 0..self.sources.len() {
+            self.refill(i)?;
+        }
+        self.primed = true;
+        Ok(())
+    }
+
+    /// Index of the head with the smallest key; the lowest index wins ties.
+    fn smallest(&self) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for (i, head) in self.heads.iter().enumerate() {
+            let Some((key, _)) = head else { continue };
+            match best {
+                None => best = Some(i),
+                Some(b) => {
+                    let best_key = &self.heads[b].as_ref().expect("best has a head").0;
+                    if key < best_key {
+                        best = Some(i);
+                    }
+                }
+            }
+        }
+        best
+    }
+
     // @@MERGE_IMPL
 }
 
