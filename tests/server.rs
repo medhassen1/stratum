@@ -215,3 +215,85 @@ fn oversized_bulk_headers_are_refused_without_allocating() {
     assert!(c.is_closed());
     running.stop();
 }
+
+#[test]
+fn many_clients_work_at_once() {
+    let running = start("clients");
+    let addr = running.handle.addr();
+    let workers: Vec<_> = (0..8)
+        .map(|t| {
+            thread::spawn(move || {
+                let stream = TcpStream::connect(addr).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut stream = stream;
+                for i in 0..100 {
+                    let key = format!("c{t}-{i}");
+                    let mut wire = Vec::new();
+                    encode_command(&[b"SET", key.as_bytes(), key.as_bytes()], &mut wire);
+                    encode_command(&[b"GET", key.as_bytes()], &mut wire);
+                    stream.write_all(&wire).unwrap();
+                    assert_eq!(read_value(&mut reader).unwrap().unwrap(), Value::ok());
+                    assert_eq!(
+                        read_value(&mut reader).unwrap().unwrap(),
+                        Value::bulk(key.clone())
+                    );
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    let mut c = Raw::connect(&running);
+    assert_eq!(
+        c.call(&[b"SCAN", b"PREFIX", b"c3-", b"KEYS", b"LIMIT", b"1000"]),
+        {
+            let mut keys: Vec<String> = (0..100).map(|i| format!("c3-{i}")).collect();
+            keys.sort();
+            Value::Array(keys.into_iter().map(Value::bulk).collect())
+        }
+    );
+    let stats = running.handle.stats();
+    assert_eq!(stats.accepted, 9);
+    assert_eq!(stats.commands, 8 * 200 + 1);
+    drop(c);
+    running.stop();
+}
+
+#[test]
+fn connections_beyond_the_limit_are_turned_away() {
+    let running = start_with("limit", ServerConfig { max_connections: 2 });
+    let mut a = Raw::connect(&running);
+    let mut b = Raw::connect(&running);
+    assert_eq!(a.call(&[b"PING"]), Value::Simple("PONG".into()));
+    assert_eq!(b.call(&[b"PING"]), Value::Simple("PONG".into()));
+    assert_eq!(running.handle.stats().active, 2);
+
+    let mut third = Raw::connect(&running);
+    let Value::Error(m) = third.reply() else {
+        panic!("expected an error")
+    };
+    assert!(m.contains("max connections"), "{m}");
+    assert!(third.is_closed());
+    assert_eq!(running.handle.stats().rejected, 1);
+
+    // Freeing a slot lets a new client in.
+    drop(a);
+    let mut again = None;
+    for _ in 0..200 {
+        let mut c = Raw::connect(&running);
+        c.send(&[b"PING"]);
+        if c.reply() == Value::Simple("PONG".into()) {
+            again = Some(c);
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        again.is_some(),
+        "a slot should free up after a client leaves"
+    );
+    drop(b);
+    drop(again);
+    running.stop();
+}
