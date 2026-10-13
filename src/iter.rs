@@ -210,5 +210,25 @@ mod tests {
         assert_eq!(keys, ["a", "b", "c", "d"]);
     }
 
+    #[test]
+    fn newest_source_wins_duplicates() {
+        let out = merged(vec![
+            src(&[("a", Some("new")), ("c", None)]),
+            src(&[("a", Some("mid")), ("b", Some("mid"))]),
+            src(&[("a", Some("old")), ("c", Some("old")), ("d", Some("old"))]),
+        ]);
+        assert_eq!(
+            out,
+            vec![pair("a", Some("new")), pair("b", Some("mid")), pair("c", None), pair("d", Some("old"))]
+        );
+    }
+
+    #[test]
+    fn empty_and_single_sources() {
+        assert!(merged(vec![]).is_empty());
+        assert!(merged(vec![src(&[]), src(&[])]).is_empty());
+        assert_eq!(merged(vec![src(&[]), src(&[("x", Some("1"))])]), vec![pair("x", Some("1"))]);
+    }
+
     // @@ITER_TESTS
 }
