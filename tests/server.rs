@@ -86,3 +86,20 @@ fn ping_over_arrays_and_inline_lines() {
     drop(c);
     running.stop();
 }
+
+#[test]
+fn set_get_del_round_trip_with_binary_values() {
+    let running = start("roundtrip");
+    let mut c = Raw::connect(&running);
+    let value: Vec<u8> = (0..=255u8).chain([13, 10, 13, 10]).collect();
+    assert_eq!(c.call(&[b"SET", b"bin\r\nkey", &value]), Value::ok());
+    assert_eq!(c.call(&[b"GET", b"bin\r\nkey"]), Value::Bulk(value));
+    assert_eq!(c.call(&[b"GET", b"missing"]), Value::Null);
+    assert_eq!(
+        c.call(&[b"DEL", b"bin\r\nkey", b"missing"]),
+        Value::Integer(1)
+    );
+    assert_eq!(c.call(&[b"GET", b"bin\r\nkey"]), Value::Null);
+    drop(c);
+    running.stop();
+}
