@@ -254,5 +254,17 @@ mod tests {
         assert!(c.contains(&"a") && !c.contains(&"q"));
     }
 
+    #[test]
+    fn evicts_least_recently_used_first() {
+        let mut c = cache(3);
+        c.insert("a", 1, 1);
+        c.insert("b", 2, 1);
+        c.insert("c", 3, 1);
+        c.get(&"a"); // a is now freshest, b is oldest
+        assert_eq!(c.insert("d", 4, 1), 1);
+        assert!(!c.contains(&"b"));
+        assert_eq!(c.keys_by_recency(), vec!["d", "a", "c"]);
+    }
+
     // @@CACHE_TESTS
 }
