@@ -118,6 +118,23 @@ impl<K: Clone + Eq + Hash, V> LruCache<K, V> {
         self.head = idx;
     }
 
+    /// Look up `key` and mark it most recently used.
+    pub fn get(&mut self, key: &K) -> Option<&V> {
+        let idx = *self.map.get(key)?;
+        self.detach(idx);
+        self.push_front(idx);
+        Some(&self.node(idx).value)
+    }
+
+    /// Look up `key` without changing its recency.
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        self.map.get(key).map(|&idx| &self.node(idx).value)
+    }
+
+    pub fn contains(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+
     // @@LRU_IMPL
 }
 
