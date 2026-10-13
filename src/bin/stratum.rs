@@ -14,7 +14,9 @@
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use stratum::{Db, Error, Options, SyncMode};
+use stratum::client::Client;
+use stratum::protocol::Value;
+use stratum::{Db, Error, Options, Server, ServerConfig, SharedDb, SyncMode};
 
 const USAGE: &str = "usage: stratum --path <dir> [--sync] [--memtable-bytes <n>] [--cache-bytes <n>] [--no-compaction] <command> [args]
 
@@ -33,6 +35,10 @@ commands:
                        [--from K] [--to K] [--prefix P] [--limit N] [--keys-only] [--reverse]
   import [file]        read key=value lines from a file or stdin
   export [file]        write key=value lines to a file or stdout
+  serve                serve the database over TCP
+                       [--addr HOST:PORT (default 127.0.0.1:7878)] [--max-connections N]
+  client <command...>  send one command to a running server and print the reply
+                       [--addr HOST:PORT]; needs no --path, e.g. client set k v
   help                 show this message
   version              print the crate version";
 
@@ -56,22 +62,45 @@ struct ScanArgs {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Put { key: String, value: String },
-    Get { key: String },
-    Delete { key: String },
+    Put {
+        key: String,
+        value: String,
+    },
+    Get {
+        key: String,
+    },
+    Delete {
+        key: String,
+    },
     Dump,
     Keys,
     Stats,
     Flush,
     Tables,
     Scan(ScanArgs),
-    Compact { full: bool },
+    Compact {
+        full: bool,
+    },
     Manifest,
-    Import { file: Option<String> },
-    Export { file: Option<String> },
+    Import {
+        file: Option<String>,
+    },
+    Export {
+        file: Option<String>,
+    },
+    Serve {
+        addr: String,
+        max_connections: Option<usize>,
+    },
+    Client {
+        addr: String,
+        args: Vec<String>,
+    },
     Help,
     Version,
 }
+
+const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
 fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut path: Option<String> = None;
@@ -79,10 +108,32 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut positional: Vec<&str> = Vec::new();
     let mut scan = ScanArgs::default();
     let mut full = false;
+    let mut addr: Option<String> = None;
+    let mut max_connections: Option<usize> = None;
+    let mut client_args: Option<Vec<String>> = None;
     let mut i = 0;
     while i < args.len() {
+        // Everything after `client` belongs to the remote command, flags included.
+        if positional.as_slice() == ["client"] {
+            let mut rest = &args[i..];
+            while rest.len() >= 2 && rest[0] == "--addr" {
+                addr = Some(rest[1].clone());
+                rest = &rest[2..];
+            }
+            client_args = Some(rest.to_vec());
+            break;
+        }
         let a = args[i].as_str();
         match a {
+            "--addr" => {
+                i += 1;
+                addr = Some(args.get(i).ok_or("--addr needs a value")?.clone());
+            }
+            "--max-connections" => {
+                i += 1;
+                let raw = args.get(i).ok_or("--max-connections needs a value")?;
+                max_connections = Some(raw.parse().map_err(|_| format!("bad number: {raw}"))?);
+            }
             "--path" | "-p" => {
                 i += 1;
                 path = Some(args.get(i).ok_or("--path needs a value")?.clone());
@@ -141,7 +192,28 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         i += 1;
     }
 
+    if let Some(rest) = client_args {
+        if rest.is_empty() {
+            return Err("client needs a command, e.g. client get KEY".into());
+        }
+        return Ok(Cli {
+            path: String::new(),
+            options,
+            command: Command::Client {
+                addr: addr.unwrap_or_else(|| DEFAULT_ADDR.into()),
+                args: rest,
+            },
+        });
+    }
+    if positional.as_slice() == ["client"] {
+        return Err("client needs a command, e.g. client get KEY".into());
+    }
+
     let command = match positional.as_slice() {
+        ["serve"] => Command::Serve {
+            addr: addr.unwrap_or_else(|| DEFAULT_ADDR.into()),
+            max_connections,
+        },
         ["put", key, value] => Command::Put {
             key: key.to_string(),
             value: value.to_string(),
@@ -196,6 +268,16 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
     if cli.command == Command::Version {
         println!("stratum {}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Command::Client { addr, args } = &cli.command {
+        return run_client(addr, args);
+    }
+    if let Command::Serve {
+        addr,
+        max_connections,
+    } = &cli.command
+    {
+        return run_server(&cli.path, cli.options.clone(), addr, *max_connections);
     }
     let mut db = Db::open(&cli.path, cli.options)?;
     let stdout = io::stdout();
@@ -342,11 +424,105 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
                 None => out.write_all(text.as_bytes())?,
             }
         }
-        Command::Help | Command::Version => unreachable!(),
+        Command::Help | Command::Version | Command::Serve { .. } | Command::Client { .. } => {
+            unreachable!()
+        }
     }
     out.flush()?;
     db.close()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Open the database and serve it until the process is stopped.
+fn run_server(
+    path: &str,
+    options: Options,
+    addr: &str,
+    max_connections: Option<usize>,
+) -> Result<ExitCode, Error> {
+    let db = SharedDb::open(path, options)?;
+    let mut config = ServerConfig::default();
+    if let Some(n) = max_connections {
+        config.max_connections = n;
+    }
+    let server = Server::bind_with(addr, db.clone(), config)?;
+    // Scripts read this line to learn the port when binding to port 0.
+    println!("listening on {}", server.local_addr());
+    io::stdout().flush()?;
+    server.serve()?;
+    db.shutdown()?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Send one command to a server and print its reply.
+fn run_client(addr: &str, args: &[String]) -> Result<ExitCode, Error> {
+    let mut client = Client::connect(addr)?;
+    let raw: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
+    let reply = client.raw_command(&raw)?;
+    let text = render_reply(&reply);
+    if matches!(reply, Value::Error(_)) {
+        eprintln!("{text}");
+        return Ok(ExitCode::from(1));
+    }
+    println!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Bytes as text when they are printable, otherwise a quoted escaped form.
+fn display_bytes(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text)
+            if !text
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t') =>
+        {
+            text.to_string()
+        }
+        _ => {
+            let mut out = String::from("\"");
+            for &b in bytes {
+                match b {
+                    b'"' => out.push_str("\\\""),
+                    b'\\' => out.push_str("\\\\"),
+                    b'\n' => out.push_str("\\n"),
+                    b'\r' => out.push_str("\\r"),
+                    b'\t' => out.push_str("\\t"),
+                    0x20..=0x7e => out.push(b as char),
+                    _ => out.push_str(&format!("\\x{b:02x}")),
+                }
+            }
+            out.push('"');
+            out
+        }
+    }
+}
+
+/// Human-readable form of a reply, in the style of redis-cli.
+fn render_reply(value: &Value) -> String {
+    match value {
+        Value::Simple(s) => s.clone(),
+        Value::Error(e) => format!("(error) {e}"),
+        Value::Integer(n) => format!("(integer) {n}"),
+        Value::Bulk(b) => display_bytes(b),
+        Value::Null => "(nil)".into(),
+        Value::Array(items) if items.is_empty() => "(empty array)".into(),
+        Value::Array(items) => {
+            let width = items.len().to_string().len();
+            let mut lines = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                let prefix = format!("{:>width$}) ", i + 1);
+                let pad = " ".repeat(prefix.len());
+                for (j, line) in render_reply(item).lines().enumerate() {
+                    lines.push(if j == 0 {
+                        format!("{prefix}{line}")
+                    } else {
+                        format!("{pad}{line}")
+                    });
+                }
+            }
+            lines.join("\n")
+        }
+    }
 }
 
 /// Execute a `scan` command against an open database.
@@ -520,5 +696,90 @@ mod tests {
         assert!(parse_args(&args("--path d --bogus stats")).is_err());
         assert!(parse_args(&args("--path d --memtable-bytes x stats")).is_err());
         assert!(parse_args(&args("--path")).is_err());
+    }
+
+    #[test]
+    fn parses_serve() {
+        let cli = parse_args(&args("--path d serve")).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Serve {
+                addr: DEFAULT_ADDR.into(),
+                max_connections: None
+            }
+        );
+        let cli = parse_args(&args(
+            "--path d --addr 0.0.0.0:9000 --max-connections 8 serve",
+        ))
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Serve {
+                addr: "0.0.0.0:9000".into(),
+                max_connections: Some(8)
+            }
+        );
+        assert!(parse_args(&args("serve")).is_err(), "serve needs --path");
+        assert!(parse_args(&args("--path d --max-connections x serve")).is_err());
+        assert!(parse_args(&args("--path d --addr")).is_err());
+    }
+
+    #[test]
+    fn parses_client_with_everything_after_it_passed_through() {
+        let cli = parse_args(&args("client get key")).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Client {
+                addr: DEFAULT_ADDR.into(),
+                args: vec!["get".into(), "key".into()]
+            }
+        );
+        // Flags that mean something to the local CLI are the remote command's here.
+        let cli = parse_args(&args("--addr h:1 client scan --from a --limit 3")).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Client {
+                addr: "h:1".into(),
+                args: args("scan --from a --limit 3")
+            }
+        );
+        let cli = parse_args(&args("client --addr h:2 ping")).unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Client {
+                addr: "h:2".into(),
+                args: vec!["ping".into()]
+            }
+        );
+        assert!(parse_args(&args("client")).is_err());
+        assert!(parse_args(&args("client --addr h:3")).is_err());
+    }
+
+    #[test]
+    fn renders_replies_like_a_small_redis_cli() {
+        assert_eq!(render_reply(&Value::ok()), "OK");
+        assert_eq!(render_reply(&Value::Integer(3)), "(integer) 3");
+        assert_eq!(render_reply(&Value::Null), "(nil)");
+        assert_eq!(render_reply(&Value::error("ERR no")), "(error) ERR no");
+        assert_eq!(render_reply(&Value::bulk("hello")), "hello");
+        assert_eq!(render_reply(&Value::Array(vec![])), "(empty array)");
+        let rows = Value::Array(vec![
+            Value::Array(vec![Value::bulk("a1"), Value::bulk("1")]),
+            Value::Array(vec![Value::bulk("a2"), Value::Null]),
+        ]);
+        assert_eq!(
+            render_reply(&rows),
+            "1) 1) a1\n   2) 1\n2) 1) a2\n   2) (nil)"
+        );
+    }
+
+    #[test]
+    fn binary_bulk_strings_are_escaped() {
+        assert_eq!(display_bytes(b"plain text"), "plain text");
+        assert_eq!(display_bytes(b"two\nlines"), "two\nlines");
+        assert_eq!(
+            display_bytes(&[0, 255, b'"', b'\\']),
+            "\"\\x00\\xff\\\"\\\\\""
+        );
     }
 }
