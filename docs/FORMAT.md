@@ -9,12 +9,15 @@ is safe.
 
 ```
 <db>/
+  LOCK           advisory lock holding the owner's process id
+  MANIFEST       the authoritative list of live SSTables
   wal.log        write-ahead log for the current memtable
   000001.sst     SSTables, numbered in creation order
   000002.sst
 ```
 
-Higher numbers are newer and shadow lower numbers.
+Only tables named in `MANIFEST` are live. Within level 0 higher numbers are
+newer and shadow lower numbers; deeper levels are always older than level 0.
 
 ## Write-ahead log (`wal.log`)
 
@@ -75,3 +78,64 @@ num_entries:u64 version:u32 magic:u32
 ```
 
 `magic` is `0x53545241` ("STRA"); `version` is 1.
+
+## Manifest (`MANIFEST`)
+
+```
+magic:u32  version:u32  generation:u64  next_file_number:u64
+varint(count)  table*  crc:u32
+table := number:u64 level:u32 file_size:u64 num_entries:u64
+         bytes(smallest) bytes(largest)
+```
+
+`magic` is `0x53544D46` ("STMF") and `version` is 1. The CRC covers every
+preceding byte. `generation` increases by one on every save.
+
+Invariants checked on load:
+
+- table numbers are unique and below `next_file_number`;
+- within each level above 0, tables sorted by `smallest` have strictly
+  increasing, non-overlapping ranges;
+- `smallest <= largest` for every table.
+
+### Updating the manifest
+
+The manifest is replaced atomically: write `MANIFEST.tmp`, `fsync` it, `rename`
+it over `MANIFEST`, then `fsync` the directory. A reader therefore sees the
+old set of tables or the new one, never a mixture.
+
+### Open-time recovery
+
+1. Delete `*.tmp` files (interrupted atomic writes).
+2. Load `MANIFEST`. Every listed table must exist, otherwise the database is
+   reported as corrupt. A damaged manifest is also an error; Stratum never
+   guesses.
+3. Delete `*.sst` files that are not listed. They are outputs of a flush or
+   compaction that died before committing, or inputs of one that died before
+   cleaning up.
+4. `next_file_number` is raised above the highest file number found on disk so
+   numbers are never reused.
+5. A directory with no `MANIFEST` (created before manifests existed) is
+   migrated: every `*.sst` becomes a level 0 table and a manifest is written.
+
+## Levels
+
+Level 0 holds freshly flushed tables, whose key ranges may overlap. Every
+deeper level is one sorted run of non-overlapping tables. A key's newest
+version is found by checking the memtable, level 0 newest first, then at most
+one table per deeper level.
+
+### Compaction
+
+A compaction merges chosen tables from level `n` with every overlapping table
+in level `n + 1` and writes the result into level `n + 1`, splitting output
+files at `target_table_bytes`. Entries shadowed by a newer version are
+dropped. A tombstone is dropped only when no deeper level holds a table that
+overlaps the compacted key range, because otherwise an older value would
+become visible again.
+
+Order of effects, which is what makes a crash at any point safe:
+
+1. write and `fsync` every output table;
+2. atomically replace `MANIFEST` with the version that swaps inputs for outputs;
+3. delete the input files.
