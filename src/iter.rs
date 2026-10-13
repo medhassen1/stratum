@@ -1,0 +1,76 @@
+//! Merging iterators.
+//!
+//! [`MergeIter`] combines several sorted sources into one sorted stream. When
+//! the same key appears in more than one source, the source listed first
+//! (the newest) wins and the others are skipped. [`Scan`] sits on top of it
+//! and hides tombstones to produce the user-visible view of the database.
+
+use std::fmt;
+
+use crate::error::{Error, Result};
+use crate::memtable::Entry;
+
+/// One element of a sorted source.
+pub type Item = Result<(Vec<u8>, Entry)>;
+
+/// A boxed sorted source of entries.
+pub type Source = Box<dyn Iterator<Item = Item>>;
+
+/// Wrap already-materialised entries as a source.
+pub fn source_from_vec(items: Vec<(Vec<u8>, Entry)>) -> Source {
+    Box::new(items.into_iter().map(Ok))
+}
+
+pub struct MergeIter {
+    sources: Vec<Source>,
+    heads: Vec<Option<(Vec<u8>, Entry)>>,
+    primed: bool,
+    failed: bool,
+}
+
+impl fmt::Debug for MergeIter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MergeIter")
+            .field("sources", &self.sources.len())
+            .field("primed", &self.primed)
+            .field("failed", &self.failed)
+            .finish()
+    }
+}
+
+impl MergeIter {
+    /// `sources` must be ordered newest first.
+    pub fn new(sources: Vec<Source>) -> Self {
+        let heads = sources.iter().map(|_| None).collect();
+        MergeIter { sources, heads, primed: false, failed: false }
+    }
+
+    fn refill(&mut self, i: usize) -> Result<()> {
+        self.heads[i] = match self.sources[i].next() {
+            None => None,
+            Some(Ok(kv)) => Some(kv),
+            Some(Err(e)) => return Err(e),
+        };
+        Ok(())
+    }
+
+    // @@MERGE_IMPL
+}
+
+impl Iterator for MergeIter {
+    type Item = Item;
+
+    fn next(&mut self) -> Option<Item> {
+        // @@MERGE_NEXT
+        None
+    }
+}
+
+// @@ITER_TYPES
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // @@ITER_TESTS
+}
