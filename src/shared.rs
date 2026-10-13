@@ -1,0 +1,268 @@
+//! A thread-safe database handle with background maintenance.
+//!
+//! [`SharedDb`] wraps a [`Db`] in a reader-writer lock and hands out cheap
+//! clones. Readers run in parallel; writers take the lock briefly. A worker
+//! thread owns flushing and compaction so that foreground calls never pay for
+//! them:
+//!
+//! * **Flush** runs under the write lock because the memtable is small and the
+//!   WAL must be reset atomically with it.
+//! * **Compaction** is split into three phases (see `Db::prepare_compaction`).
+//!   Planning and installing take the lock for a moment; the expensive merge
+//!   in between runs with no lock held, so reads and writes continue.
+//!
+//! If a background task fails, the error is kept and writes are refused until
+//! [`SharedDb::clear_background_error`] is called. Reads keep working.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::db::Db;
+use crate::error::{Error, Result};
+use crate::options::Options;
+
+/// How often an idle worker re-checks for work on its own.
+const POLL: Duration = Duration::from_millis(100);
+
+/// Writers flush inline once the memtable is this many times its threshold,
+/// so a slow worker cannot let memory grow without bound.
+const STALL_FACTOR: usize = 4;
+
+fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Debug, Default)]
+struct Signal {
+    work: bool,
+    shutdown: bool,
+}
+
+#[derive(Debug)]
+struct Core {
+    db: RwLock<Db>,
+    signal: Mutex<Signal>,
+    wake: Condvar,
+    /// Held for a whole compaction so two never overlap.
+    maintenance: Mutex<()>,
+    error: Mutex<Option<String>>,
+    closed: AtomicBool,
+    flush_threshold: usize,
+}
+
+impl Core {
+    fn notify(&self) {
+        lock(&self.signal).work = true;
+        self.wake.notify_one();
+    }
+
+    fn check_writable(&self) -> Result<()> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(Error::invalid("database is closed"));
+        }
+        if let Some(msg) = lock(&self.error).as_ref() {
+            return Err(Error::Background(msg.clone()));
+        }
+        Ok(())
+    }
+
+    fn record_error(&self, err: Error) {
+        let mut slot = lock(&self.error);
+        if slot.is_none() {
+            *slot = Some(err.to_string());
+        }
+    }
+
+    /// Wake the worker if the memtable wants flushing; flush inline if the
+    /// worker has fallen far behind.
+    fn after_write(&self, db: &mut Db) -> Result<()> {
+        if db.needs_flush() {
+            if db.memtable_bytes() >= self.flush_threshold.saturating_mul(STALL_FACTOR) {
+                db.flush()?;
+            }
+            self.notify();
+        }
+        Ok(())
+    }
+
+    fn is_shutting_down(&self) -> bool {
+        lock(&self.signal).shutdown
+    }
+
+    /// Flush if due, then run compactions until none is pending.
+    fn run_maintenance(&self) -> Result<()> {
+        {
+            let mut db = write(&self.db);
+            if db.needs_flush() {
+                db.flush()?;
+                db.note_background_flush();
+            }
+        }
+        while !self.is_shutting_down() {
+            if self.compact_one()?.is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Plan, merge and install one compaction. The merge holds no db lock.
+    fn compact_one(&self) -> Result<Option<()>> {
+        let _guard = lock(&self.maintenance);
+        let Some(job) = read(&self.db).plan_compaction()? else {
+            return Ok(None);
+        };
+        let output = job.run()?;
+        let mut db = write(&self.db);
+        db.install_compaction(&job, output)?;
+        db.note_background_compaction();
+        Ok(Some(()))
+    }
+}
+
+fn worker(core: Arc<Core>) {
+    loop {
+        {
+            let mut signal = lock(&core.signal);
+            while !signal.work && !signal.shutdown {
+                let (guard, timeout) = core
+                    .wake
+                    .wait_timeout(signal, POLL)
+                    .unwrap_or_else(|e| e.into_inner());
+                signal = guard;
+                if timeout.timed_out() {
+                    break;
+                }
+            }
+            if signal.shutdown {
+                return;
+            }
+            signal.work = false;
+        }
+        if let Err(e) = core.run_maintenance() {
+            core.record_error(e);
+        }
+    }
+}
+
+/// Stops the worker when the last [`SharedDb`] clone goes away.
+#[derive(Debug)]
+struct Guard {
+    core: Arc<Core>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Guard {
+    fn stop(&self) {
+        lock(&self.core.signal).shutdown = true;
+        self.core.wake.notify_all();
+        if let Some(handle) = lock(&self.worker).take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A cloneable, thread-safe handle to one database.
+#[derive(Clone, Debug)]
+pub struct SharedDb {
+    core: Arc<Core>,
+    guard: Arc<Guard>,
+}
+
+impl SharedDb {
+    /// Open a database directory and start its background worker.
+    pub fn open(dir: impl AsRef<Path>, options: Options) -> Result<SharedDb> {
+        Self::from_db(Db::open(dir, options)?)
+    }
+
+    /// Take over an already open database.
+    pub fn from_db(mut db: Db) -> Result<SharedDb> {
+        db.set_background(true);
+        let core = Arc::new(Core {
+            flush_threshold: db.options().memtable_bytes,
+            db: RwLock::new(db),
+            signal: Mutex::new(Signal::default()),
+            wake: Condvar::new(),
+            maintenance: Mutex::new(()),
+            error: Mutex::new(None),
+            closed: AtomicBool::new(false),
+        });
+        let handle = thread::Builder::new()
+            .name("stratum-background".into())
+            .spawn({
+                let core = Arc::clone(&core);
+                move || worker(core)
+            })?;
+        let guard = Arc::new(Guard {
+            core: Arc::clone(&core),
+            worker: Mutex::new(Some(handle)),
+        });
+        // A database reopened with a full memtable should start flushing at once.
+        core.notify();
+        Ok(SharedDb { core, guard })
+    }
+
+    /// Store `value` under `key`.
+    pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.core.check_writable()?;
+        let mut db = write(&self.core.db);
+        db.put(key, value)?;
+        self.core.after_write(&mut db)
+    }
+
+    /// Remove `key`.
+    pub fn delete(&self, key: &[u8]) -> Result<()> {
+        self.core.check_writable()?;
+        let mut db = write(&self.core.db);
+        db.delete(key)?;
+        self.core.after_write(&mut db)
+    }
+
+    /// Fetch the current value for `key`.
+    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        read(&self.core.db).get(key)
+    }
+
+    /// Stop the background worker and make buffered writes durable. Further
+    /// writes fail; reads still work. Safe to call more than once.
+    pub fn shutdown(&self) -> Result<()> {
+        self.core.closed.store(true, Ordering::SeqCst);
+        self.guard.stop();
+        write(&self.core.db).sync()
+    }
+
+    /// True once [`SharedDb::shutdown`] has run.
+    pub fn is_closed(&self) -> bool {
+        self.core.closed.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn handles_can_cross_threads() {
+        assert_send_sync::<SharedDb>();
+        assert_send_sync::<crate::Snapshot>();
+    }
+}
