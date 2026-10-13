@@ -135,6 +135,52 @@ impl<K: Clone + Eq + Hash, V> LruCache<K, V> {
         self.map.contains_key(key)
     }
 
+    fn free_node(&mut self, idx: usize) -> Node<K, V> {
+        let node = self.nodes[idx].take().expect("live node");
+        self.free.push(idx);
+        self.used -= node.charge;
+        self.map.remove(&node.key);
+        node
+    }
+
+    /// Drop least recently used entries until the cache fits its capacity.
+    /// Returns how many entries were evicted.
+    fn evict_to_fit(&mut self) -> usize {
+        let mut evicted = 0;
+        while self.used > self.capacity && self.tail != NIL {
+            let idx = self.tail;
+            self.detach(idx);
+            self.free_node(idx);
+            evicted += 1;
+        }
+        evicted
+    }
+
+    /// Insert or replace `key`, charging `charge` units. Returns the number
+    /// of entries evicted to make room. An entry larger than the whole cache
+    /// is not stored.
+    pub fn insert(&mut self, key: K, value: V, charge: usize) -> usize {
+        self.remove(&key);
+        if charge > self.capacity {
+            return 0;
+        }
+        let node = Node { key: key.clone(), value, charge, prev: NIL, next: NIL };
+        let idx = match self.free.pop() {
+            Some(i) => {
+                self.nodes[i] = Some(node);
+                i
+            }
+            None => {
+                self.nodes.push(Some(node));
+                self.nodes.len() - 1
+            }
+        };
+        self.map.insert(key, idx);
+        self.used += charge;
+        self.push_front(idx);
+        self.evict_to_fit()
+    }
+
     // @@LRU_IMPL
 }
 
