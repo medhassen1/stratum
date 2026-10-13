@@ -68,3 +68,39 @@ fn delete_many_counts_only_existing_distinct_keys() {
     assert_eq!(db.delete_many(&[b"a"]).unwrap(), 0);
     assert!(!db.contains(b"a").unwrap() && !db.contains(b"b").unwrap());
 }
+
+#[test]
+fn scans_and_snapshots_through_the_shared_handle() {
+    let db = open("scans");
+    for k in ["a1", "a2", "b1"] {
+        db.put(k.as_bytes(), b"v").unwrap();
+    }
+    let snap = db.snapshot();
+    db.put(b"a3", b"v").unwrap();
+    db.delete(b"a1").unwrap();
+
+    let keys = |rows: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<String> {
+        rows.into_iter()
+            .map(|(k, _)| String::from_utf8(k).unwrap())
+            .collect()
+    };
+    assert_eq!(
+        keys(db.scan_prefix(b"a").unwrap().collect_pairs().unwrap()),
+        ["a2", "a3"]
+    );
+    assert_eq!(
+        keys(snap.scan_prefix(b"a").unwrap().collect_pairs().unwrap()),
+        ["a1", "a2"]
+    );
+    assert_eq!(
+        keys(db.scan_reverse(None, None).unwrap()),
+        ["b1", "a3", "a2"]
+    );
+    assert_eq!(keys(db.dump().unwrap()), ["a2", "a3", "b1"]);
+    let bounded = db
+        .scan(Some(b"a2"), Some(b"b1"))
+        .unwrap()
+        .collect_pairs()
+        .unwrap();
+    assert_eq!(keys(bounded), ["a2", "a3"]);
+}
