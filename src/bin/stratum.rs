@@ -27,6 +27,8 @@ commands:
   stats                print counters and sizes
   flush                write the memtable to an SSTable
   tables               list SSTables with sizes and entry counts
+  scan                 print key=value pairs in a range
+                       [--from K] [--to K] [--prefix P] [--limit N] [--keys-only] [--reverse]
   import [file]        read key=value lines from a file or stdin
   export [file]        write key=value lines to a file or stdout
   help                 show this message
@@ -39,6 +41,17 @@ struct Cli {
     command: Command,
 }
 
+/// Options of the `scan` command.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ScanArgs {
+    from: Option<String>,
+    to: Option<String>,
+    prefix: Option<String>,
+    limit: Option<usize>,
+    keys_only: bool,
+    reverse: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Put { key: String, value: String },
@@ -49,6 +62,7 @@ enum Command {
     Stats,
     Flush,
     Tables,
+    Scan(ScanArgs),
     Import { file: Option<String> },
     Export { file: Option<String> },
     Help,
@@ -59,6 +73,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut path: Option<String> = None;
     let mut options = Options::default();
     let mut positional: Vec<&str> = Vec::new();
+    let mut scan = ScanArgs::default();
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -74,6 +89,25 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 let n: usize = raw.parse().map_err(|_| format!("bad number: {raw}"))?;
                 options = options.memtable_bytes(n);
             }
+            "--from" => {
+                i += 1;
+                scan.from = Some(args.get(i).ok_or("--from needs a value")?.clone());
+            }
+            "--to" => {
+                i += 1;
+                scan.to = Some(args.get(i).ok_or("--to needs a value")?.clone());
+            }
+            "--prefix" => {
+                i += 1;
+                scan.prefix = Some(args.get(i).ok_or("--prefix needs a value")?.clone());
+            }
+            "--limit" => {
+                i += 1;
+                let raw = args.get(i).ok_or("--limit needs a value")?;
+                scan.limit = Some(raw.parse().map_err(|_| format!("bad number: {raw}"))?);
+            }
+            "--keys-only" => scan.keys_only = true,
+            "--reverse" => scan.reverse = true,
             "--help" | "-h" => {
                 return Ok(Cli {
                     path: String::new(),
@@ -110,6 +144,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         ["stats"] => Command::Stats,
         ["flush"] => Command::Flush,
         ["tables"] => Command::Tables,
+        ["scan"] => Command::Scan(scan),
         ["import"] => Command::Import { file: None },
         ["import", file] => Command::Import {
             file: Some(file.to_string()),
@@ -186,6 +221,20 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
             writeln!(out, "{}", db.stats())?;
         }
         Command::Flush => db.flush()?,
+        Command::Scan(args) => {
+            for (k, v) in run_scan(&mut db, &args)? {
+                if args.keys_only {
+                    writeln!(out, "{}", String::from_utf8_lossy(&k))?;
+                } else {
+                    writeln!(
+                        out,
+                        "{}={}",
+                        String::from_utf8_lossy(&k),
+                        String::from_utf8_lossy(&v)
+                    )?;
+                }
+            }
+        }
         Command::Tables => {
             writeln!(
                 out,
@@ -240,6 +289,31 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
     out.flush()?;
     db.close()?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Execute a `scan` command against an open database.
+fn run_scan(db: &mut Db, args: &ScanArgs) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
+    if args.prefix.is_some() && (args.from.is_some() || args.to.is_some()) {
+        return Err(Error::InvalidArgument(
+            "--prefix cannot be combined with --from or --to".into(),
+        ));
+    }
+    let scan = match &args.prefix {
+        Some(p) => db.scan_prefix(p.as_bytes())?,
+        None => db.scan(
+            args.from.as_deref().map(str::as_bytes),
+            args.to.as_deref().map(str::as_bytes),
+        )?,
+    };
+    let mut rows = if args.reverse {
+        scan.collect_reversed()?
+    } else {
+        scan.collect_pairs()?
+    };
+    if let Some(n) = args.limit {
+        rows.truncate(n);
+    }
+    Ok(rows)
 }
 
 /// Parse `key=value` lines, skipping blanks and `#` comments, and write them in one batch.
@@ -322,6 +396,31 @@ mod tests {
         );
         assert_eq!(parse_args(&args("help")).unwrap().command, Command::Help);
         assert_eq!(parse_args(&args("--help")).unwrap().command, Command::Help);
+    }
+
+    #[test]
+    fn parses_scan_options() {
+        let cli = parse_args(&args(
+            "-p d scan --from a --to m --limit 5 --keys-only --reverse",
+        ))
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Command::Scan(ScanArgs {
+                from: Some("a".into()),
+                to: Some("m".into()),
+                prefix: None,
+                limit: Some(5),
+                keys_only: true,
+                reverse: true,
+            })
+        );
+        let cli = parse_args(&args("-p d scan --prefix user:")).unwrap();
+        assert!(
+            matches!(cli.command, Command::Scan(ScanArgs { prefix: Some(p), .. }) if p == "user:")
+        );
+        assert!(parse_args(&args("-p d scan --limit x")).is_err());
+        assert!(parse_args(&args("-p d scan --from")).is_err());
     }
 
     #[test]
