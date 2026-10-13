@@ -110,3 +110,17 @@ fn tombstones_are_kept_when_deeper_levels_may_hold_older_data() {
     );
     assert!(db.manifest().tables.iter().any(|t| t.level == 3));
 }
+#[test]
+fn automatic_compaction_keeps_level_zero_bounded() {
+    let dir = temp_dir("compact-auto");
+    let mut db = Db::open(&dir, opts().l0_compaction_trigger(3)).unwrap();
+    load(&mut db, 0..800, "v");
+    let s = db.stats();
+    assert!(s.compactions > 3, "{s}");
+    assert!(
+        s.tables_per_level[0] < 3,
+        "level 0 has {} tables",
+        s.tables_per_level[0]
+    );
+    assert_eq!(db.len().unwrap(), 800);
+}
