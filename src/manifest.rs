@@ -345,5 +345,31 @@ mod tests {
         assert_eq!(TableMeta::new(2, 0, b"a", b"b").num_entries, 0);
     }
 
+    #[test]
+    fn apply_adds_removes_and_advances_the_file_counter() {
+        let mut m = sample();
+        let edit = VersionEdit { added: vec![meta(12, 2, "a", "z")], removed: vec![4, 5] };
+        m.apply(&edit).unwrap();
+        let numbers: Vec<u64> = m.tables.iter().map(|t| t.number).collect();
+        assert_eq!(numbers, vec![2, 3, 12]);
+        assert_eq!(m.next_file_number, 13);
+    }
+
+    #[test]
+    fn failed_apply_leaves_the_manifest_untouched() {
+        let mut m = sample();
+        let before = m.clone();
+        assert!(m.apply(&VersionEdit { added: vec![], removed: vec![99] }).is_err());
+        assert!(m.apply(&VersionEdit { added: vec![meta(6, 1, "b", "c")], removed: vec![] }).is_err());
+        assert_eq!(m, before);
+    }
+
+    #[test]
+    fn allocate_file_number_is_monotonic() {
+        let mut m = Manifest::new();
+        assert_eq!((m.allocate_file_number(), m.allocate_file_number()), (1, 2));
+        assert_eq!(m.next_file_number, 3);
+    }
+
     // @@MANIFEST_TESTS
 }
