@@ -504,4 +504,109 @@ mod tests {
     fn null_array_decodes_as_null() {
         assert_eq!(parse(b"*-1\r\n").unwrap(), Some(Value::Null));
     }
+
+    fn command(bytes: &[u8]) -> Result<Option<Vec<Vec<u8>>>> {
+        read_command(&mut Cursor::new(bytes.to_vec()))
+    }
+
+    fn words(list: &[&str]) -> Vec<Vec<u8>> {
+        list.iter().map(|w| w.as_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn reads_a_bulk_array_command() {
+        let wire = b"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$5\r\nhello\r\n";
+        assert_eq!(command(wire).unwrap(), Some(words(&["SET", "k", "hello"])));
+        assert_eq!(command(b"*0\r\n").unwrap(), Some(vec![]));
+    }
+
+    #[test]
+    fn encode_command_round_trips_through_read_command() {
+        let args: Vec<&[u8]> = vec![b"SET", b"key with space", b"\r\n\x00binary"];
+        let mut wire = Vec::new();
+        encode_command(&args, &mut wire);
+        let got = command(&wire).unwrap().unwrap();
+        assert_eq!(got, args.iter().map(|a| a.to_vec()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn reads_inline_commands() {
+        assert_eq!(command(b"PING\r\n").unwrap(), Some(words(&["PING"])));
+        assert_eq!(
+            command(b"GET   a\tb\n").unwrap(),
+            Some(words(&["GET", "a", "b"]))
+        );
+        assert_eq!(command(b"\r\n").unwrap(), Some(vec![]));
+        assert_eq!(command(b"   \r\n").unwrap(), Some(vec![]));
+        assert_eq!(command(b"").unwrap(), None);
+    }
+
+    #[test]
+    fn inline_quoting() {
+        let split = |s: &str| split_inline(s.as_bytes()).unwrap();
+        assert_eq!(split(r#"SET "a b" 'c d'"#), words(&["SET", "a b", "c d"]));
+        assert_eq!(
+            split(r#"SET k "line\nbreak\t\"q\" \\""#),
+            words(&["SET", "k", "line\nbreak\t\"q\" \\"])
+        );
+        assert_eq!(
+            split_inline(br#""\x00\xff""#).unwrap(),
+            vec![vec![0u8, 255]]
+        );
+        assert_eq!(split(r#"'no \n escapes'"#), words(&[r"no \n escapes"]));
+        assert_eq!(split(r#""" ''"#), words(&["", ""]));
+    }
+
+    #[test]
+    fn inline_quoting_errors() {
+        for bad in [
+            r#"SET "open"#,
+            "SET 'open",
+            r#"SET "a"b"#,
+            r#""\x1""#,
+            r#""\xzz""#,
+            r#""trail\"#,
+        ] {
+            assert!(
+                split_inline(bad.as_bytes()).unwrap_err().is_protocol(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_commands_are_protocol_errors() {
+        for bad in [
+            b"*2\r\n$1\r\na\r\n".as_slice(),
+            b"*1\r\n+OK\r\n",
+            b"*1\r\n:1\r\n",
+            b"*1\r\n$-1\r\n",
+            b"*-1\r\n",
+            b"*x\r\n",
+            b"*1\r\n$2\r\nabc\r\n",
+        ] {
+            let err = command(bad).unwrap_err();
+            assert!(
+                err.is_protocol(),
+                "{:?} gave {err}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn pipelined_commands_are_read_one_at_a_time() {
+        let mut wire = Vec::new();
+        encode_command(&[b"SET", b"a", b"1"], &mut wire);
+        wire.extend_from_slice(b"PING\r\n");
+        encode_command(&[b"GET", b"a"], &mut wire);
+        let mut cur = Cursor::new(wire);
+        assert_eq!(
+            read_command(&mut cur).unwrap(),
+            Some(words(&["SET", "a", "1"]))
+        );
+        assert_eq!(read_command(&mut cur).unwrap(), Some(words(&["PING"])));
+        assert_eq!(read_command(&mut cur).unwrap(), Some(words(&["GET", "a"])));
+        assert_eq!(read_command(&mut cur).unwrap(), None);
+    }
 }
