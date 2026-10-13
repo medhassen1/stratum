@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::memtable::Entry;
 
 /// One element of a sorted source.
@@ -88,8 +88,32 @@ impl Iterator for MergeIter {
     type Item = Item;
 
     fn next(&mut self) -> Option<Item> {
-        // @@MERGE_NEXT
-        None
+        if self.failed {
+            return None;
+        }
+        let step = (|| -> Result<Option<(Vec<u8>, Entry)>> {
+            if !self.primed {
+                self.prime()?;
+            }
+            let Some(winner) = self.smallest() else { return Ok(None) };
+            let (key, entry) = self.heads[winner].take().expect("winner has a head");
+            // Advance the winner and every older source holding the same key.
+            self.refill(winner)?;
+            for i in winner + 1..self.heads.len() {
+                if self.heads[i].as_ref().is_some_and(|(k, _)| *k == key) {
+                    self.refill(i)?;
+                }
+            }
+            Ok(Some((key, entry)))
+        })();
+        match step {
+            Ok(Some(kv)) => Some(Ok(kv)),
+            Ok(None) => None,
+            Err(e) => {
+                self.failed = true;
+                Some(Err(e))
+            }
+        }
     }
 }
 
