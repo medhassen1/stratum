@@ -33,6 +33,49 @@ pub struct TableMeta {
 }
 
 impl TableMeta {
+    pub fn new(number: u64, level: u32, smallest: &[u8], largest: &[u8]) -> Self {
+        TableMeta {
+            number,
+            level,
+            file_size: 0,
+            num_entries: 0,
+            smallest: smallest.to_vec(),
+            largest: largest.to_vec(),
+        }
+    }
+
+    /// True if `key` lies within this table's key range.
+    pub fn covers(&self, key: &[u8]) -> bool {
+        self.smallest.as_slice() <= key && key <= self.largest.as_slice()
+    }
+
+    /// True if this table's range intersects the inclusive range `[lo, hi]`.
+    pub fn overlaps(&self, lo: &[u8], hi: &[u8]) -> bool {
+        self.smallest.as_slice() <= hi && lo <= self.largest.as_slice()
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_u64(out, self.number);
+        put_u32(out, self.level);
+        put_u64(out, self.file_size);
+        put_u64(out, self.num_entries);
+        put_bytes(out, &self.smallest);
+        put_bytes(out, &self.largest);
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<TableMeta> {
+        let number = r.u64()?;
+        let level = r.u32()?;
+        let file_size = r.u64()?;
+        let num_entries = r.u64()?;
+        let smallest = r.bytes()?.to_vec();
+        let largest = r.bytes()?.to_vec();
+        if smallest > largest {
+            return Err(Error::corruption(format!("table {number} has smallest > largest")));
+        }
+        Ok(TableMeta { number, level, file_size, num_entries, smallest, largest })
+    }
+
     // @@META_IMPL
 }
 
