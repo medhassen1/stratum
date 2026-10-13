@@ -230,6 +230,28 @@ impl<K: Clone + Eq + Hash, V> LruCache<K, V> {
     // @@LRU_IMPL
 }
 
+/// Hit and miss counters plus current occupancy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub entries: usize,
+    pub used_bytes: usize,
+    pub capacity_bytes: usize,
+}
+
+impl CacheStats {
+    /// Fraction of lookups that hit, or 0 when there have been none.
+    pub fn hit_rate(&self) -> f64 {
+        let total = self.hits + self.misses;
+        if total == 0 {
+            0.0
+        } else {
+            self.hits as f64 / total as f64
+        }
+    }
+}
+
 // @@CACHE_TYPES
 
 #[cfg(test)]
