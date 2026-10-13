@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use common::temp_dir;
 use stratum::client::{Client, ScanOptions};
+use stratum::protocol::Value;
 use stratum::{Options, Server, ServerHandle, SharedDb};
 
 struct Running {
     handle: ServerHandle,
     thread: Option<JoinHandle<stratum::Result<()>>>,
+    db: SharedDb,
 }
 
 impl Running {
@@ -33,6 +35,7 @@ fn start(name: &str) -> Running {
     Running {
         handle,
         thread: Some(thread),
+        db,
     }
 }
 
@@ -112,5 +115,63 @@ fn scan_with_every_option() {
         ]
     );
     assert!(c.scan(&ScanOptions::new().prefix("a").from("b")).is_err());
+    running.stop();
+}
+
+#[test]
+fn server_errors_become_protocol_errors_and_the_connection_survives() {
+    let running = start("c-errors");
+    let mut c = running.client();
+    let err = c.set(b"", b"v").unwrap_err();
+    assert!(err.is_protocol(), "{err}");
+    assert!(err.to_string().contains("invalid argument"), "{err}");
+    let err = c.command(&[b"NOPE"]).unwrap_err();
+    assert!(err.to_string().contains("unknown command"), "{err}");
+    assert_eq!(
+        c.raw_command(&[b"NOPE"]).unwrap().clone(),
+        Value::error("ERR unknown command 'NOPE'")
+    );
+    c.ping().unwrap();
+    running.stop();
+}
+
+#[test]
+fn pipeline_returns_every_reply_including_errors() {
+    let running = start("c-pipeline");
+    let mut c = running.client();
+    let replies = c
+        .pipeline(&[
+            vec![b"SET", b"a", b"1"],
+            vec![b"BOGUS"],
+            vec![b"GET", b"a"],
+            vec![b"DEL", b"a"],
+            vec![b"GET", b"a"],
+        ])
+        .unwrap();
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[0], Value::ok());
+    assert!(matches!(replies[1], Value::Error(_)));
+    assert_eq!(replies[2], Value::bulk("1"));
+    assert_eq!(replies[3], Value::Integer(1));
+    assert_eq!(replies[4], Value::Null);
+    assert!(c.pipeline(&[]).unwrap().is_empty());
+    running.stop();
+}
+
+#[test]
+fn stats_flush_compact_and_sequence() {
+    let running = start("c-maint");
+    let mut c = running.client();
+    for i in 0..10u8 {
+        c.set(&[b'k', i], b"v").unwrap();
+    }
+    assert_eq!(c.sequence().unwrap(), 10);
+    c.flush().unwrap();
+    assert_eq!(running.db.stats().num_tables, 1);
+    assert_eq!(c.compact(false).unwrap(), 0);
+    assert_eq!(c.compact(true).unwrap(), 1);
+    let stats = c.stats().unwrap();
+    assert!(stats.contains("puts:               10"), "{stats}");
+    assert!(stats.contains("sequence:           10"), "{stats}");
     running.stop();
 }
