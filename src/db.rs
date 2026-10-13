@@ -21,7 +21,7 @@ use crate::manifest::{Manifest, TableMeta, VersionEdit, MANIFEST_TMP_NAME};
 use crate::memtable::{Entry, MemTable};
 use crate::options::Options;
 use crate::snapshot::Snapshot;
-use crate::sstable::{Table, TableBuilder};
+use crate::sstable::{Table, TableBuilder, TableOptions};
 use crate::wal::{self, Record, Writer};
 
 /// Counters exposed through [`Db::stats`].
@@ -128,6 +128,99 @@ pub struct CompactionReport {
 pub(crate) struct LiveTable {
     pub(crate) meta: TableMeta,
     pub(crate) table: Table,
+}
+
+/// Where and how a merge writes its output tables.
+#[derive(Clone, Debug)]
+pub(crate) struct MergeContext {
+    dir: PathBuf,
+    table: TableOptions,
+    target_bytes: u64,
+    numbers: Arc<AtomicU64>,
+}
+
+/// A planned compaction that no longer needs the database: it owns handles to
+/// its input tables, so it can run while writers and readers carry on.
+#[derive(Debug)]
+pub(crate) struct CompactionJob {
+    task: Task,
+    /// In the precedence order of `task.all_tables()`; earlier wins.
+    tables: Vec<Table>,
+    drop_tombstones: bool,
+    ctx: MergeContext,
+}
+
+/// The files a job produced, ready to be installed.
+#[derive(Debug)]
+pub(crate) struct CompactionOutput {
+    written: Vec<(u64, crate::sstable::TableSummary)>,
+    bytes_in: u64,
+    entries_in: u64,
+}
+
+impl CompactionJob {
+    /// Merge the input tables into new files. On failure every file this call
+    /// created is removed again.
+    pub(crate) fn run(&self) -> Result<CompactionOutput> {
+        let mut sources: Vec<Source> = Vec::with_capacity(self.tables.len());
+        let (mut bytes_in, mut entries_in) = (0, 0);
+        for table in &self.tables {
+            bytes_in += table.file_size();
+            entries_in += table.num_entries();
+            sources.push(Box::new(table.iter(None, None)));
+        }
+        let mut written = Vec::new();
+        if let Err(e) = merge_into_tables(
+            &self.ctx,
+            MergeIter::new(sources),
+            self.drop_tombstones,
+            &mut written,
+        ) {
+            for (number, _) in &written {
+                let _ = fs::remove_file(sst_path(&self.ctx.dir, *number));
+            }
+            return Err(e);
+        }
+        Ok(CompactionOutput {
+            written,
+            bytes_in,
+            entries_in,
+        })
+    }
+}
+
+/// Stream `merged` into one or more new tables, splitting at the target size.
+fn merge_into_tables(
+    ctx: &MergeContext,
+    merged: MergeIter,
+    drop_tombstones: bool,
+    written: &mut Vec<(u64, crate::sstable::TableSummary)>,
+) -> Result<()> {
+    let mut current: Option<(u64, TableBuilder)> = None;
+    for item in merged {
+        let (key, entry) = item?;
+        if drop_tombstones && entry.is_tombstone() {
+            continue;
+        }
+        if current.is_none() {
+            let number = ctx.numbers.fetch_add(1, Ordering::SeqCst);
+            let builder = TableBuilder::create(sst_path(&ctx.dir, number), ctx.table.clone())?;
+            current = Some((number, builder));
+        }
+        let (number, builder) = current.as_mut().expect("builder was just created");
+        if let Err(e) = builder.add(&key, &entry) {
+            let _ = fs::remove_file(sst_path(&ctx.dir, *number));
+            return Err(e);
+        }
+        if builder.size_estimate() >= ctx.target_bytes {
+            let (number, builder) = current.take().expect("builder is open");
+            written.push((number, builder.finish()?));
+        }
+    }
+    if let Some((number, builder)) = current {
+        written.push((number, builder.finish()?));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -527,45 +620,77 @@ impl Db {
             .ok_or_else(|| Error::corruption(format!("table {number} is in a task but not live")))
     }
 
-    /// Merge the tables of `task` into new tables at its output level.
-    ///
-    /// Safe ordering: the new files are fully written and synced, then the
-    /// manifest swaps old for new atomically, and only afterwards are the old
-    /// files deleted. A crash at any point leaves either the old version or the
-    /// new one live, plus at worst orphan files that the next open removes.
-    fn run_compaction(&mut self, task: Task) -> Result<CompactionReport> {
+    /// What a merge needs to name and size its output files.
+    fn merge_context(&self) -> MergeContext {
+        MergeContext {
+            dir: self.dir.clone(),
+            table: self.options.table.clone(),
+            target_bytes: self.options.target_table_bytes,
+            numbers: Arc::clone(&self.file_numbers),
+        }
+    }
+
+    /// Capture everything needed to run `task` without touching the database:
+    /// handles to the input tables and the output settings. The result can be
+    /// run on any thread while the database keeps serving reads and writes.
+    pub(crate) fn prepare_compaction(&self, task: Task) -> Result<CompactionJob> {
         let Some((lo, hi)) = task.key_range() else {
             return Err(Error::invalid("compaction task has no tables"));
         };
         let drop_tombstones =
             compaction::is_bottommost(&self.manifest, task.output_level, &lo, &hi);
+        let mut tables = Vec::new();
+        for meta in task.all_tables() {
+            tables.push(self.live_table(meta.number)?.table.clone());
+        }
+        Ok(CompactionJob {
+            task,
+            tables,
+            drop_tombstones,
+            ctx: self.merge_context(),
+        })
+    }
+
+    /// Ask the planner for the next compaction and prepare it.
+    pub(crate) fn plan_compaction(&self) -> Result<Option<CompactionJob>> {
+        match compaction::pick(&self.manifest, &self.options) {
+            Some(task) => self.prepare_compaction(task).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Swap the tables of a finished job into the live set.
+    ///
+    /// Safe ordering: the new files are fully written and synced before this
+    /// is called; here the manifest swaps old for new atomically, and only
+    /// afterwards are the old files deleted. A crash at any point leaves either
+    /// the old version or the new one live, plus at worst orphan files that the
+    /// next open removes. Snapshots that still hold the old tables keep their
+    /// open files, so deleting them from the directory is harmless.
+    pub(crate) fn install_compaction(
+        &mut self,
+        job: &CompactionJob,
+        output: CompactionOutput,
+    ) -> Result<CompactionReport> {
+        let task = &job.task;
         let mut report = CompactionReport {
             input_level: task.level,
             output_level: task.output_level,
-            tables_in: task.all_tables().count(),
-            dropped_tombstones: drop_tombstones,
+            tables_in: job.tables.len(),
+            bytes_in: output.bytes_in,
+            entries_in: output.entries_in,
+            dropped_tombstones: job.drop_tombstones,
             ..CompactionReport::default()
         };
-        let mut sources: Vec<Source> = Vec::with_capacity(report.tables_in);
-        for meta in task.all_tables() {
-            let live = self.live_table(meta.number)?;
-            report.bytes_in += live.table.file_size();
-            report.entries_in += live.table.num_entries();
-            sources.push(Box::new(live.table.iter(None, None)));
-        }
-
-        let mut written: Vec<(u64, crate::sstable::TableSummary)> = Vec::new();
-        let outcome = self.write_merged(MergeIter::new(sources), drop_tombstones, &mut written);
-        if let Err(e) = outcome {
-            for (number, _) in &written {
-                let _ = fs::remove_file(sst_path(&self.dir, *number));
+        let discard = |written: &[(u64, crate::sstable::TableSummary)], dir: &Path| {
+            for (number, _) in written {
+                let _ = fs::remove_file(sst_path(dir, *number));
             }
-            return Err(e);
-        }
+        };
 
-        let mut added = Vec::with_capacity(written.len());
-        let mut fresh = Vec::with_capacity(written.len());
-        for (number, summary) in &written {
+        let mut added = Vec::with_capacity(output.written.len());
+        let mut fresh = Vec::with_capacity(output.written.len());
+        for (number, summary) in &output.written {
             let meta = TableMeta {
                 number: *number,
                 level: task.output_level,
@@ -574,7 +699,13 @@ impl Db {
                 smallest: summary.first_key.clone().unwrap_or_default(),
                 largest: summary.last_key.clone().unwrap_or_default(),
             };
-            let table = Table::open_with(&summary.path, *number, Some(self.cache.clone()))?;
+            let table = match Table::open_with(&summary.path, *number, Some(self.cache.clone())) {
+                Ok(t) => t,
+                Err(e) => {
+                    discard(&output.written, &self.dir);
+                    return Err(e);
+                }
+            };
             report.bytes_out += summary.file_size;
             report.entries_out += summary.num_entries;
             added.push(meta.clone());
@@ -583,10 +714,13 @@ impl Db {
         report.tables_out = fresh.len();
 
         let obsolete = task.obsolete_numbers();
-        self.commit(&VersionEdit {
+        if let Err(e) = self.commit(&VersionEdit {
             added,
             removed: obsolete.clone(),
-        })?;
+        }) {
+            discard(&output.written, &self.dir);
+            return Err(e);
+        }
         self.tables.retain(|l| !obsolete.contains(&l.meta.number));
         self.tables.extend(fresh);
         self.sort_tables();
@@ -605,40 +739,12 @@ impl Db {
         Ok(report)
     }
 
-    /// Stream `merged` into one or more new tables, splitting at the target size.
-    fn write_merged(
-        &mut self,
-        merged: MergeIter,
-        drop_tombstones: bool,
-        written: &mut Vec<(u64, crate::sstable::TableSummary)>,
-    ) -> Result<()> {
-        let target = self.options.target_table_bytes;
-        let mut current: Option<(u64, TableBuilder)> = None;
-        for item in merged {
-            let (key, entry) = item?;
-            if drop_tombstones && entry.is_tombstone() {
-                continue;
-            }
-            if current.is_none() {
-                let number = self.alloc_file_number();
-                let builder =
-                    TableBuilder::create(sst_path(&self.dir, number), self.options.table.clone())?;
-                current = Some((number, builder));
-            }
-            let (number, builder) = current.as_mut().expect("builder was just created");
-            if let Err(e) = builder.add(&key, &entry) {
-                let _ = fs::remove_file(sst_path(&self.dir, *number));
-                return Err(e);
-            }
-            if builder.size_estimate() >= target {
-                let (number, builder) = current.take().expect("builder is open");
-                written.push((number, builder.finish()?));
-            }
-        }
-        if let Some((number, builder)) = current {
-            written.push((number, builder.finish()?));
-        }
-        Ok(())
+    /// Merge the tables of `task` into new tables at its output level, all
+    /// while holding the database exclusively.
+    fn run_compaction(&mut self, task: Task) -> Result<CompactionReport> {
+        let job = self.prepare_compaction(task)?;
+        let output = job.run()?;
+        self.install_compaction(&job, output)
     }
 
     /// Run compactions until the planner has nothing left to do (bounded, so
@@ -646,10 +752,11 @@ impl Db {
     fn maybe_compact(&mut self) -> Result<usize> {
         let mut ran = 0;
         while ran < 64 {
-            let Some(task) = compaction::pick(&self.manifest, &self.options) else {
+            let Some(job) = self.plan_compaction()? else {
                 break;
             };
-            self.run_compaction(task)?;
+            let output = job.run()?;
+            self.install_compaction(&job, output)?;
             ran += 1;
         }
         Ok(ran)
