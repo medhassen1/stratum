@@ -176,5 +176,39 @@ impl Iterator for Scan {
 mod tests {
     use super::*;
 
+    fn v(s: &str) -> Entry {
+        Entry::Value(s.as_bytes().to_vec())
+    }
+
+    fn src(items: &[(&str, Option<&str>)]) -> Source {
+        source_from_vec(
+            items
+                .iter()
+                .map(|(k, val)| (k.as_bytes().to_vec(), val.map_or(Entry::Tombstone, v)))
+                .collect(),
+        )
+    }
+
+    fn merged(sources: Vec<Source>) -> Vec<(String, Option<String>)> {
+        MergeIter::new(sources)
+            .map(|r| {
+                let (k, e) = r.unwrap();
+                let val = e.value().map(|b| String::from_utf8(b.to_vec()).unwrap());
+                (String::from_utf8(k).unwrap(), val)
+            })
+            .collect()
+    }
+
+    fn pair(k: &str, val: Option<&str>) -> (String, Option<String>) {
+        (k.to_string(), val.map(String::from))
+    }
+
+    #[test]
+    fn merges_disjoint_sources_in_key_order() {
+        let out = merged(vec![src(&[("b", Some("2")), ("d", Some("4"))]), src(&[("a", Some("1")), ("c", Some("3"))])]);
+        let keys: Vec<&str> = out.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["a", "b", "c", "d"]);
+    }
+
     // @@ITER_TESTS
 }
