@@ -255,6 +255,31 @@ impl SharedDb {
         read(&self.core.db).contains(key)
     }
 
+    /// Look up several keys under one lock: the answers are mutually consistent.
+    pub fn multi_get(&self, keys: &[&[u8]]) -> Result<Vec<Option<Vec<u8>>>> {
+        let db = read(&self.core.db);
+        keys.iter().map(|k| db.get(k)).collect()
+    }
+
+    /// Delete every key in `keys` that exists, as one atomic batch, and say how
+    /// many did. Absent keys are skipped rather than logged as deletes.
+    pub fn delete_many(&self, keys: &[&[u8]]) -> Result<usize> {
+        self.core.check_writable()?;
+        let mut db = write(&self.core.db);
+        let mut batch = WriteBatch::new();
+        let mut seen: Vec<&[u8]> = Vec::new();
+        for key in keys {
+            if !seen.contains(key) && db.contains(key)? {
+                batch.delete(key);
+            }
+            seen.push(key);
+        }
+        let count = batch.len();
+        db.write(&batch)?;
+        self.core.after_write(&mut db)?;
+        Ok(count)
+    }
+
     /// Stop the background worker and make buffered writes durable. Further
     /// writes fail; reads still work. Safe to call more than once.
     pub fn shutdown(&self) -> Result<()> {
