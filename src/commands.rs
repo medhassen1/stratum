@@ -4,6 +4,7 @@
 //! tested directly against a [`SharedDb`]. See `docs/PROTOCOL.md` for the
 //! command reference.
 
+use crate::batch::WriteBatch;
 use crate::error::Error;
 use crate::protocol::Value;
 use crate::shared::SharedDb;
@@ -54,6 +55,8 @@ pub fn execute(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
         "SET" => set(db, rest),
         "DEL" => del(db, rest),
         "EXISTS" => exists(db, rest),
+        "MGET" => mget(db, rest),
+        "MSET" => mset(db, rest),
         "QUIT" => Reply {
             value: Value::ok(),
             close: true,
@@ -116,6 +119,33 @@ fn exists(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
     }
     match db.multi_get(&as_slices(args)) {
         Ok(found) => Reply::ok(Value::Integer(found.iter().flatten().count() as i64)),
+        Err(e) => e.into(),
+    }
+}
+
+fn mget(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
+    if args.is_empty() {
+        return wrong_arity("mget");
+    }
+    match db.multi_get(&as_slices(args)) {
+        Ok(found) => Reply::ok(Value::Array(
+            found.into_iter().map(Value::optional).collect(),
+        )),
+        Err(e) => e.into(),
+    }
+}
+
+/// `MSET k1 v1 k2 v2 ...` applies every pair as one atomic batch.
+fn mset(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
+    if args.is_empty() || !args.len().is_multiple_of(2) {
+        return wrong_arity("mset");
+    }
+    let mut batch = WriteBatch::new();
+    for pair in args.chunks(2) {
+        batch.put(&pair[0], &pair[1]);
+    }
+    match db.write(&batch) {
+        Ok(()) => Reply::ok(Value::ok()),
         Err(e) => e.into(),
     }
 }
@@ -199,5 +229,41 @@ mod tests {
             }
         );
         assert!(!execute(&db, &[b"PING".to_vec()]).close);
+    }
+
+    #[test]
+    fn mget_returns_values_and_nulls_in_order() {
+        let db = db("mget");
+        run(&db, "SET a 1");
+        run(&db, "SET c 3");
+        assert_eq!(
+            run(&db, "MGET a b c a"),
+            Value::Array(vec![
+                Value::bulk("1"),
+                Value::Null,
+                Value::bulk("3"),
+                Value::bulk("1")
+            ])
+        );
+        assert!(err_text(&run(&db, "MGET")).contains("wrong number"));
+    }
+
+    #[test]
+    fn mset_is_all_or_nothing() {
+        let db = db("mset");
+        assert_eq!(run(&db, "MSET a 1 b 2 c 3"), Value::ok());
+        assert_eq!(run(&db, "EXISTS a b c"), Value::Integer(3));
+        assert!(err_text(&run(&db, "MSET a 1 b")).contains("wrong number"));
+        assert!(err_text(&run(&db, "MSET")).contains("wrong number"));
+        // An invalid key (empty) rejects the whole batch.
+        let args = vec![
+            b"MSET".to_vec(),
+            b"ok".to_vec(),
+            b"1".to_vec(),
+            vec![],
+            b"2".to_vec(),
+        ];
+        assert!(matches!(execute(&db, &args).value, Value::Error(_)));
+        assert_eq!(run(&db, "GET ok"), Value::Null);
     }
 }
