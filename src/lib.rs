@@ -31,6 +31,7 @@ pub mod error;
 pub mod files;
 pub mod iter;
 pub mod lock;
+pub mod manifest;
 pub mod memtable;
 pub mod options;
 pub mod sstable;
