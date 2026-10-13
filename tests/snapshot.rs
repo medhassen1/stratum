@@ -113,3 +113,26 @@ fn snapshot_scans_are_frozen() {
     let keys: Vec<&[u8]> = live.iter().map(|(k, _)| k.as_slice()).collect();
     assert_eq!(keys, vec![b"a0" as &[u8], b"a2", b"a3"]);
 }
+
+#[test]
+fn snapshot_reverse_scan_dump_and_multi_get() {
+    let dir = temp_dir("snap-misc");
+    let mut db = Db::open(&dir, manual()).unwrap();
+    for (i, k) in ["a", "b", "c"].iter().enumerate() {
+        db.put(k.as_bytes(), &[i as u8]).unwrap();
+    }
+    let snap = db.snapshot();
+    db.put(b"d", b"later").unwrap();
+    db.delete(b"a").unwrap();
+
+    let rev = snap.scan_reverse(None, None).unwrap();
+    let keys: Vec<&[u8]> = rev.iter().map(|(k, _)| k.as_slice()).collect();
+    assert_eq!(keys, vec![b"c" as &[u8], b"b", b"a"]);
+    assert_eq!(snap.dump().unwrap().len(), 3);
+    assert_eq!(
+        snap.multi_get(&[b"a", b"d", b"c"]).unwrap(),
+        vec![Some(vec![0u8]), None, Some(vec![2u8])]
+    );
+    assert!(snap.scan(Some(b"z"), Some(b"a")).is_err());
+    assert!(snap.get(b"").is_err());
+}
