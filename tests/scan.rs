@@ -51,10 +51,10 @@ fn scan_rejects_inverted_ranges() {
 fn scan_merges_memtable_and_many_tables() {
     let dir = temp_dir("scan-merge");
     let mut db = Db::open(&dir, small()).unwrap();
-    fill(&mut db, 300);
+    fill(&mut db, 800);
     assert!(db.stats().num_tables >= 5, "need several tables, got {}", db.stats().num_tables);
     let all = keys(db.scan(None, None).unwrap());
-    assert_eq!(all.len(), 300);
+    assert_eq!(all.len(), 800);
     assert!(all.windows(2).all(|w| w[0] < w[1]));
     let mid = keys(db.scan(Some(b"key-0100"), Some(b"key-0110")).unwrap());
     assert_eq!(mid.len(), 10);
