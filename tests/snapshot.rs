@@ -46,3 +46,15 @@ fn snapshot_sees_deletes_made_before_it() {
     assert_eq!(snap.get(b"k").unwrap(), None);
     assert_eq!(db.get(b"k").unwrap(), Some(b"back".to_vec()));
 }
+
+#[test]
+fn snapshot_survives_flush() {
+    let dir = temp_dir("snap-flush");
+    let mut db = Db::open(&dir, manual()).unwrap();
+    db.put(b"a", b"1").unwrap();
+    let snap = db.snapshot();
+    db.put(b"a", b"2").unwrap();
+    db.flush().unwrap();
+    assert_eq!(snap.get(b"a").unwrap(), Some(b"1".to_vec()));
+    assert_eq!(db.get(b"a").unwrap(), Some(b"2".to_vec()));
+}
