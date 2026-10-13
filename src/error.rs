@@ -14,6 +14,10 @@ pub enum Error {
     InvalidArgument(String),
     /// The database directory is already open or otherwise unavailable.
     Busy(String),
+    /// A background flush or compaction failed; writes are refused until it is cleared.
+    Background(String),
+    /// A peer sent something that is not valid protocol, or replied with an error.
+    Protocol(String),
 }
 
 /// Convenience alias used throughout the crate.
@@ -33,6 +37,20 @@ impl Error {
         matches!(self, Error::Corruption(_))
     }
 
+    pub(crate) fn protocol(msg: impl Into<String>) -> Self {
+        Error::Protocol(msg.into())
+    }
+
+    /// True when a background task failed and writes are being refused.
+    pub fn is_background(&self) -> bool {
+        matches!(self, Error::Background(_))
+    }
+
+    /// True for protocol violations and error replies from a server.
+    pub fn is_protocol(&self) -> bool {
+        matches!(self, Error::Protocol(_))
+    }
+
     /// True when another process holds the database directory.
     pub fn is_busy(&self) -> bool {
         matches!(self, Error::Busy(_))
@@ -46,6 +64,8 @@ impl fmt::Display for Error {
             Error::Corruption(m) => write!(f, "corruption: {m}"),
             Error::InvalidArgument(m) => write!(f, "invalid argument: {m}"),
             Error::Busy(m) => write!(f, "busy: {m}"),
+            Error::Background(m) => write!(f, "background task failed: {m}"),
+            Error::Protocol(m) => write!(f, "protocol error: {m}"),
         }
     }
 }
@@ -94,6 +114,26 @@ mod tests {
     fn classifies_busy() {
         assert!(Error::Busy("x".into()).is_busy());
         assert!(!Error::corruption("x").is_busy());
+    }
+
+    #[test]
+    fn displays_network_variants() {
+        assert_eq!(
+            Error::Background("disk full".into()).to_string(),
+            "background task failed: disk full"
+        );
+        assert_eq!(
+            Error::protocol("bad frame").to_string(),
+            "protocol error: bad frame"
+        );
+    }
+
+    #[test]
+    fn classifies_background_and_protocol() {
+        assert!(Error::Background("x".into()).is_background());
+        assert!(!Error::protocol("x").is_background());
+        assert!(Error::protocol("x").is_protocol());
+        assert!(!Error::invalid("x").is_protocol());
     }
 
     #[test]
