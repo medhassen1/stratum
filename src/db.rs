@@ -138,6 +138,8 @@ pub struct Db {
     /// Shared with snapshots; writers copy it first if a snapshot still holds it.
     mem: Arc<MemTable>,
     manifest: Manifest,
+    /// Next unused table file number; atomic so merges can name files off-lock.
+    file_numbers: Arc<AtomicU64>,
     /// Newest first: level 0 by descending number, then each deeper level by key range.
     tables: Vec<LiveTable>,
     cache: BlockCache,
@@ -195,12 +197,14 @@ impl Db {
         }
         let wal = Writer::open(&wal_file, options.sync)?;
 
+        let file_numbers = Arc::new(AtomicU64::new(manifest.next_file_number));
         let mut db = Db {
             dir,
             options,
             wal,
             mem: Arc::new(mem),
             manifest,
+            file_numbers,
             tables,
             cache,
             stats,
@@ -328,7 +332,7 @@ impl Db {
         if self.mem.is_empty() {
             return Ok(());
         }
-        let number = self.manifest.allocate_file_number();
+        let number = self.alloc_file_number();
         let path = sst_path(&self.dir, number);
         let mut builder = TableBuilder::create(&path, self.options.table.clone())?;
         for (key, entry) in self.mem.iter() {
@@ -366,10 +370,19 @@ impl Db {
         Ok(())
     }
 
+    /// Reserve a table file number. Numbers are never reused, even if the
+    /// file that used one is abandoned.
+    fn alloc_file_number(&self) -> u64 {
+        self.file_numbers.fetch_add(1, Ordering::SeqCst)
+    }
+
     /// Persist `edit` to the manifest. In-memory state changes only if the save succeeds.
     fn commit(&mut self, edit: &VersionEdit) -> Result<()> {
         let mut next = self.manifest.clone();
         next.apply(edit)?;
+        next.next_file_number = next
+            .next_file_number
+            .max(self.file_numbers.load(Ordering::SeqCst));
         next.save(&self.dir)?;
         self.manifest = next;
         Ok(())
@@ -607,7 +620,7 @@ impl Db {
                 continue;
             }
             if current.is_none() {
-                let number = self.manifest.allocate_file_number();
+                let number = self.alloc_file_number();
                 let builder =
                     TableBuilder::create(sst_path(&self.dir, number), self.options.table.clone())?;
                 current = Some((number, builder));
