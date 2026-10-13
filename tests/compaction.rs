@@ -196,3 +196,20 @@ fn level_one_and_deeper_tables_never_overlap() {
         }
     }
 }
+
+#[test]
+fn a_running_scan_survives_the_compaction_that_deletes_its_files() {
+    let dir = temp_dir("compact-live-scan");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    load(&mut db, 0..400, "v");
+    db.flush().unwrap();
+    let scan = db.scan(None, None).unwrap();
+    let files_before = sst_files(&dir);
+    db.compact_all().unwrap();
+    assert_ne!(
+        sst_files(&dir),
+        files_before,
+        "the old files should be gone"
+    );
+    assert_eq!(scan.count(), 400);
+}
