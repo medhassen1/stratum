@@ -43,3 +43,16 @@ fn repeated_reads_are_served_from_the_block_cache() {
     assert!(after_second.hits > after_first.hits);
     assert!(after_second.hit_rate() > 0.0);
 }
+
+#[test]
+fn a_disabled_cache_never_holds_blocks() {
+    let dir = temp_dir("cache-off");
+    let mut db = Db::open(&dir, opts().block_cache_bytes(0)).unwrap();
+    fill(&mut db, 100);
+    for _ in 0..3 {
+        db.get(b"key-0050").unwrap();
+    }
+    let s = db.cache_stats();
+    assert_eq!((s.entries, s.used_bytes), (0, 0));
+    assert_eq!(s.hits, 0);
+}
