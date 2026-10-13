@@ -252,6 +252,85 @@ impl CacheStats {
     }
 }
 
+type BlockKey = (u64, u64);
+
+struct BlockCacheInner {
+    lru: LruCache<BlockKey, Arc<Block>>,
+    hits: u64,
+    misses: u64,
+}
+
+/// Decoded data blocks keyed by `(table number, block offset)`, shared by
+/// every table in a database. Cloning is cheap and refers to the same cache.
+#[derive(Clone)]
+pub struct BlockCache {
+    inner: Arc<Mutex<BlockCacheInner>>,
+}
+
+impl fmt::Debug for BlockCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlockCache").field("stats", &self.stats()).finish()
+    }
+}
+
+impl BlockCache {
+    pub fn new(capacity_bytes: usize) -> Self {
+        BlockCache {
+            inner: Arc::new(Mutex::new(BlockCacheInner {
+                lru: LruCache::new(capacity_bytes),
+                hits: 0,
+                misses: 0,
+            })),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BlockCacheInner> {
+        // A panic while holding the lock cannot leave the cache logically
+        // inconsistent, so recover from poisoning instead of propagating it.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Fetch a block, counting a hit or a miss.
+    pub fn get(&self, table: u64, offset: u64) -> Option<Arc<Block>> {
+        let mut inner = self.lock();
+        match inner.lru.get(&(table, offset)).cloned() {
+            Some(block) => {
+                inner.hits += 1;
+                Some(block)
+            }
+            None => {
+                inner.misses += 1;
+                None
+            }
+        }
+    }
+
+    pub fn insert(&self, table: u64, offset: u64, block: Arc<Block>) {
+        let charge = block.size().max(1);
+        self.lock().lru.insert((table, offset), block, charge);
+    }
+
+    /// Forget every block of `table`, e.g. after compaction deletes it.
+    pub fn evict_table(&self, table: u64) -> usize {
+        self.lock().lru.retain(|k, _| k.0 != table)
+    }
+
+    pub fn clear(&self) {
+        self.lock().lru.clear();
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        let inner = self.lock();
+        CacheStats {
+            hits: inner.hits,
+            misses: inner.misses,
+            entries: inner.lru.len(),
+            used_bytes: inner.lru.used(),
+            capacity_bytes: inner.lru.capacity(),
+        }
+    }
+}
+
 // @@CACHE_TYPES
 
 #[cfg(test)]
