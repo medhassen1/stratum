@@ -46,6 +46,7 @@ pub mod batch;
 pub mod bloom;
 pub mod cache;
 pub mod checksum;
+pub mod client;
 pub mod commands;
 pub mod compaction;
 pub mod db;
