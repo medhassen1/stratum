@@ -245,3 +245,85 @@ fn batches_are_atomic_for_snapshots_and_multi_get() {
         Some(ROUNDS.to_be_bytes().to_vec())
     );
 }
+
+#[test]
+fn scans_see_whole_batches_only() {
+    const KEYS: u32 = 40;
+    const ROUNDS: u32 = 400;
+    let db = SharedDb::open(temp_dir("scan-batch"), busy_options()).unwrap();
+    let mut seed = WriteBatch::new();
+    for i in 0..KEYS {
+        seed.put(format!("row{i:03}").as_bytes(), &0u32.to_be_bytes());
+    }
+    db.write(&seed).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+
+    let readers: Vec<_> = (0..3)
+        .map(|_| {
+            let db = db.clone();
+            let done = Arc::clone(&done);
+            thread::spawn(move || {
+                let mut scans = 0u64;
+                while !done.load(Ordering::SeqCst) {
+                    let rows = db.scan_prefix(b"row").unwrap().collect_pairs().unwrap();
+                    assert_eq!(rows.len(), KEYS as usize);
+                    let first = &rows[0].1;
+                    assert!(
+                        rows.iter().all(|(_, v)| v == first),
+                        "scan mixed two versions"
+                    );
+                    scans += 1;
+                }
+                scans
+            })
+        })
+        .collect();
+
+    for round in 1..=ROUNDS {
+        let mut batch = WriteBatch::new();
+        for i in 0..KEYS {
+            batch.put(format!("row{i:03}").as_bytes(), &round.to_be_bytes());
+        }
+        db.write(&batch).unwrap();
+    }
+    done.store(true, Ordering::SeqCst);
+    let scans: u64 = readers.into_iter().map(|r| r.join().unwrap()).sum();
+    assert!(scans > 0);
+}
+
+#[test]
+fn a_long_lived_snapshot_is_unchanged_by_churn_and_compaction() {
+    let db = SharedDb::open(temp_dir("long-snapshot"), busy_options()).unwrap();
+    for i in 0..200u32 {
+        db.put(format!("stable{i:04}").as_bytes(), &i.to_be_bytes())
+            .unwrap();
+    }
+    db.flush().unwrap();
+    let snap = db.snapshot();
+    let frozen = snap.dump().unwrap();
+    assert_eq!(frozen.len(), 200);
+
+    let writers: Vec<_> = (0..3)
+        .map(|t| {
+            let db = db.clone();
+            thread::spawn(move || {
+                for round in 0..400u32 {
+                    let k = format!("stable{:04}", (round * 7 + t) % 200);
+                    if round % 5 == 0 {
+                        db.delete(k.as_bytes()).unwrap();
+                    } else {
+                        db.put(k.as_bytes(), &round.to_be_bytes()).unwrap();
+                    }
+                    db.put(format!("noise{t}-{round:04}").as_bytes(), &[9u8; 40])
+                        .unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in writers {
+        w.join().unwrap();
+    }
+    db.compact_all().unwrap();
+    assert_eq!(snap.dump().unwrap(), frozen, "the snapshot must not change");
+    assert_ne!(db.dump().unwrap(), frozen);
+}
