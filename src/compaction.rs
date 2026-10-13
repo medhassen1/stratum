@@ -116,5 +116,60 @@ pub fn is_bottommost(manifest: &Manifest, output_level: u32, lo: &[u8], hi: &[u8
 mod tests {
     use super::*;
 
+    fn meta(number: u64, level: u32, lo: &str, hi: &str, size: u64) -> TableMeta {
+        TableMeta {
+            number,
+            level,
+            file_size: size,
+            num_entries: 1,
+            smallest: lo.as_bytes().to_vec(),
+            largest: hi.as_bytes().to_vec(),
+        }
+    }
+
+    fn manifest(tables: Vec<TableMeta>) -> Manifest {
+        let next = tables.iter().map(|t| t.number).max().unwrap_or(0) + 1;
+        Manifest { generation: 1, next_file_number: next, tables }
+    }
+
+    fn opts() -> Options {
+        Options::new().l0_compaction_trigger(3).level_base_bytes(1000).max_levels(4)
+    }
+
+    fn numbers(ts: &[TableMeta]) -> Vec<u64> {
+        ts.iter().map(|t| t.number).collect()
+    }
+
+    #[test]
+    fn nothing_to_do_below_the_trigger() {
+        let m = manifest(vec![meta(1, 0, "a", "z", 10), meta(2, 0, "a", "z", 10)]);
+        assert_eq!(pick(&m, &opts()), None);
+        assert_eq!(pick(&Manifest::new(), &opts()), None);
+    }
+
+    #[test]
+    fn level0_trigger_takes_all_l0_newest_first_plus_overlaps() {
+        let m = manifest(vec![
+            meta(1, 0, "a", "f", 10),
+            meta(2, 0, "d", "k", 10),
+            meta(3, 0, "c", "e", 10),
+            meta(4, 1, "a", "b", 50),
+            meta(5, 1, "c", "h", 50),
+            meta(6, 1, "m", "z", 50),
+        ]);
+        let task = pick(&m, &opts()).unwrap();
+        assert_eq!((task.level, task.output_level), (0, 1));
+        assert_eq!(numbers(&task.inputs), vec![3, 2, 1]);
+        assert_eq!(numbers(&task.overlaps), vec![4, 5]);
+        assert_eq!(task.obsolete_numbers(), vec![3, 2, 1, 4, 5]);
+        assert_eq!(task.key_range(), Some((b"a".to_vec(), b"k".to_vec())));
+    }
+
+    #[test]
+    fn disabled_trigger_never_picks_level0() {
+        let m = manifest((1..=10).map(|n| meta(n, 0, "a", "z", 10)).collect());
+        assert_eq!(pick(&m, &opts().l0_compaction_trigger(0)), None);
+    }
+
     // @@COMPACTION_TESTS
 }
