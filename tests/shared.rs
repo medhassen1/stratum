@@ -104,3 +104,105 @@ fn scans_and_snapshots_through_the_shared_handle() {
         .unwrap();
     assert_eq!(keys(bounded), ["a2", "a3"]);
 }
+
+/// Poll until `cond` holds, failing the test after a generous timeout.
+fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !cond() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn background_worker_flushes_a_full_memtable() {
+    let db = SharedDb::open(
+        temp_dir("bg-flush"),
+        Options::new().memtable_bytes(4096).l0_compaction_trigger(0),
+    )
+    .unwrap();
+    for i in 0..200u32 {
+        db.put(format!("key{i:05}").as_bytes(), &[7u8; 64]).unwrap();
+    }
+    wait_for("a background flush", || db.stats().background_flushes > 0);
+    let stats = db.stats();
+    assert!(stats.num_tables >= 1, "{stats}");
+    assert_eq!(stats.sequence, 200);
+    for i in 0..200u32 {
+        assert!(db.contains(format!("key{i:05}").as_bytes()).unwrap());
+    }
+}
+
+#[test]
+fn background_worker_compacts_level_zero() {
+    let db = SharedDb::open(
+        temp_dir("bg-compact"),
+        Options::new().memtable_bytes(2048).l0_compaction_trigger(3),
+    )
+    .unwrap();
+    for i in 0..600u32 {
+        db.put(format!("key{:05}", i % 150).as_bytes(), &[1u8; 48])
+            .unwrap();
+    }
+    wait_for("a background compaction", || {
+        db.stats().background_compactions > 0
+    });
+    wait_for("level 0 to drain", || {
+        db.stats().tables_per_level.first().copied().unwrap_or(0) < 3
+    });
+    for i in 0..150u32 {
+        assert_eq!(
+            db.get(format!("key{i:05}").as_bytes()).unwrap(),
+            Some(vec![1u8; 48])
+        );
+    }
+}
+
+#[test]
+fn explicit_flush_compact_and_compact_all() {
+    let db = SharedDb::open(
+        temp_dir("explicit"),
+        Options::new().l0_compaction_trigger(0),
+    )
+    .unwrap();
+    for round in 0..3u8 {
+        for i in 0..20u8 {
+            db.put(&[b'k', i], &[round]).unwrap();
+        }
+        db.flush().unwrap();
+    }
+    assert_eq!(db.stats().num_tables, 3);
+    assert_eq!(
+        db.compact().unwrap(),
+        0,
+        "trigger 0 disables automatic planning"
+    );
+    let report = db.compact_all().unwrap().expect("three tables to merge");
+    assert_eq!(report.tables_in, 3);
+    assert_eq!(db.stats().num_tables, 1);
+    assert_eq!(db.get(&[b'k', 5]).unwrap(), Some(vec![2u8]));
+    assert_eq!(db.compact_all().unwrap(), None);
+}
+
+#[test]
+fn compact_runs_pending_work_on_the_calling_thread() {
+    let db = SharedDb::open(
+        temp_dir("compact-now"),
+        Options::new()
+            .memtable_bytes(1 << 30)
+            .l0_compaction_trigger(2),
+    )
+    .unwrap();
+    for round in 0..4u8 {
+        db.put(b"k", &[round]).unwrap();
+        db.put(&[b'x', round], b"filler").unwrap();
+        db.flush().unwrap();
+    }
+    let ran = db.compact().unwrap();
+    let stats = db.stats();
+    assert!(ran + stats.background_compactions as usize >= 1, "{stats}");
+    assert_eq!(db.get(b"k").unwrap(), Some(vec![3u8]));
+}
