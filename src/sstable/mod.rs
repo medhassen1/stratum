@@ -14,7 +14,7 @@ mod reader;
 
 pub use builder::{TableBuilder, TableOptions, TableSummary};
 pub use footer::{FOOTER_LEN, MAGIC, VERSION};
-pub use reader::Table;
+pub use reader::{Table, TableIter};
 
 #[cfg(test)]
 mod tests {

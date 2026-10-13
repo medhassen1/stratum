@@ -4,6 +4,7 @@
 //! positioned I/O (`pread`), so they need no seek position and iterators can
 //! keep reading a table after the database has dropped it from its live set.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -160,8 +161,90 @@ impl Table {
         }
     }
 
+    /// Iterate entries with `start <= key < end`; `None` leaves that side open.
+    /// Tombstones are included so callers can merge across tables.
+    pub fn iter(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> TableIter {
+        let first_block = match start {
+            Some(s) => self.inner.index.position(s),
+            None => 0,
+        };
+        TableIter {
+            inner: Arc::clone(&self.inner),
+            next_block: first_block,
+            buffered: VecDeque::new(),
+            start: start.map(|s| s.to_vec()),
+            end: end.map(|e| e.to_vec()),
+            done: false,
+        }
+    }
+
     // @@TABLE_IMPL
 }
+
+/// Streaming iterator over a key range of one table.
+///
+/// It owns a reference to the table's shared state, so it stays valid even if
+/// the table is compacted away while the scan is running.
+#[derive(Debug)]
+pub struct TableIter {
+    inner: Arc<Inner>,
+    next_block: usize,
+    buffered: VecDeque<(Vec<u8>, Entry)>,
+    start: Option<Vec<u8>>,
+    end: Option<Vec<u8>>,
+    done: bool,
+}
+
+impl TableIter {
+    fn load_next_block(&mut self) -> Result<bool> {
+        let Some(handle) = self.inner.index.handles().get(self.next_block).cloned() else {
+            return Ok(false);
+        };
+        self.next_block += 1;
+        let block = self.inner.read_block(&handle)?;
+        self.buffered.extend(block.entries()?);
+        Ok(true)
+    }
+}
+
+impl Iterator for TableIter {
+    type Item = Result<(Vec<u8>, Entry)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.done {
+                return None;
+            }
+            let Some((key, entry)) = self.buffered.pop_front() else {
+                match self.load_next_block() {
+                    Ok(true) => continue,
+                    Ok(false) => {
+                        self.done = true;
+                        return None;
+                    }
+                    Err(e) => {
+                        self.done = true;
+                        return Some(Err(e));
+                    }
+                }
+            };
+            if let Some(start) = &self.start {
+                if key.as_slice() < start.as_slice() {
+                    continue;
+                }
+            }
+            if let Some(end) = &self.end {
+                if key.as_slice() >= end.as_slice() {
+                    self.done = true;
+                    return None;
+                }
+            }
+            return Some(Ok((key, entry)));
+        }
+    }
+}
+
+// @@READER_TYPES
 
 fn read_exact_at(file: &File, offset: u64, len: usize) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; len];
