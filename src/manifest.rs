@@ -262,5 +262,39 @@ pub fn sync_dir(dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn meta(number: u64, level: u32, lo: &str, hi: &str) -> TableMeta {
+        TableMeta {
+            number,
+            level,
+            file_size: 100 * number,
+            num_entries: number,
+            smallest: lo.as_bytes().to_vec(),
+            largest: hi.as_bytes().to_vec(),
+        }
+    }
+
+    fn sample() -> Manifest {
+        Manifest {
+            generation: 3,
+            next_file_number: 10,
+            tables: vec![meta(4, 0, "a", "z"), meta(5, 0, "c", "m"), meta(2, 1, "a", "f"), meta(3, 1, "g", "p")],
+        }
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("stratum-manifest-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn encode_decode_round_trip() {
+        let m = sample();
+        assert_eq!(Manifest::decode(&m.encode()).unwrap(), m);
+        let empty = Manifest::new();
+        assert_eq!(Manifest::decode(&empty.encode()).unwrap(), empty);
+    }
+
     // @@MANIFEST_TESTS
 }
