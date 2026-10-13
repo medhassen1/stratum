@@ -117,6 +117,59 @@ impl Iterator for MergeIter {
     }
 }
 
+/// User-visible range scan: newest version of each key, tombstones removed.
+#[derive(Debug)]
+pub struct Scan {
+    inner: MergeIter,
+    remaining: Option<usize>,
+}
+
+impl Scan {
+    pub fn new(sources: Vec<Source>) -> Self {
+        Scan { inner: MergeIter::new(sources), remaining: None }
+    }
+
+    /// Stop after `n` live entries.
+    pub fn limit(mut self, n: usize) -> Self {
+        self.remaining = Some(n);
+        self
+    }
+
+    /// Drain the scan into a vector of pairs.
+    pub fn collect_pairs(self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.collect()
+    }
+
+    /// Drain the scan and return it newest-key-first.
+    pub fn collect_reversed(self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        let mut all = self.collect_pairs()?;
+        all.reverse();
+        Ok(all)
+    }
+}
+
+impl Iterator for Scan {
+    type Item = Result<(Vec<u8>, Vec<u8>)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == Some(0) {
+            return None;
+        }
+        loop {
+            match self.inner.next()? {
+                Err(e) => return Some(Err(e)),
+                Ok((key, Entry::Value(value))) => {
+                    if let Some(n) = &mut self.remaining {
+                        *n -= 1;
+                    }
+                    return Some(Ok((key, value)));
+                }
+                Ok((_, Entry::Tombstone)) => continue,
+            }
+        }
+    }
+}
+
 // @@ITER_TYPES
 
 #[cfg(test)]
