@@ -213,3 +213,19 @@ fn a_running_scan_survives_the_compaction_that_deletes_its_files() {
     );
     assert_eq!(scan.count(), 400);
 }
+
+#[test]
+fn compact_on_an_empty_or_settled_database_is_a_no_op() {
+    let dir = temp_dir("compact-noop");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    assert_eq!(db.compact().unwrap(), 0);
+    assert_eq!(db.compact_all().unwrap(), None);
+    load(&mut db, 0..50, "v");
+    assert!(db.compact_all().unwrap().is_some());
+    assert_eq!(
+        db.compact_all().unwrap(),
+        None,
+        "a single bottom-level table needs no rewrite"
+    );
+    assert_eq!(db.compact().unwrap(), 0);
+}
