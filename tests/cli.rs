@@ -145,3 +145,15 @@ fn scan_prints_a_bounded_range() {
     );
     assert_eq!(out, "user:059=118\nuser:058=116\n");
 }
+
+#[test]
+fn scan_rejects_conflicting_options() {
+    let dir = temp_dir("cli-scan-bad");
+    seed(&dir);
+    let (code, _, err) = stratum(&dir, &["scan", "--prefix", "a", "--from", "b"]);
+    assert_eq!(code, 3);
+    assert!(err.contains("--prefix cannot be combined"), "{err}");
+    let (code, _, err) = stratum(&dir, &["scan", "--from", "z", "--to", "a"]);
+    assert_eq!(code, 3);
+    assert!(err.contains("scan start is after scan end"), "{err}");
+}
