@@ -111,6 +111,16 @@ impl Block {
         Ok(Block { data })
     }
 
+    /// Bytes of entry data held, excluding the trailer. Used as a cache charge.
+    pub fn size(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Decode every entry into owned pairs.
+    pub fn entries(&self) -> Result<Vec<(Vec<u8>, Entry)>> {
+        self.iter().map(|item| item.map(|(k, e)| (k.to_vec(), e))).collect()
+    }
+
     /// Iterate entries in order.
     pub fn iter(&self) -> BlockIter<'_> {
         BlockIter {
@@ -232,6 +242,16 @@ mod tests {
         bytes[2] ^= 0xFF;
         assert!(Block::parse(bytes).unwrap_err().is_corruption());
         assert!(Block::parse(vec![1, 2]).unwrap_err().is_corruption());
+    }
+
+    #[test]
+    fn size_and_entries_helpers() {
+        let block = Block::parse(build(&[("a", Some("1")), ("b", None)])).unwrap();
+        assert_eq!(block.size(), 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1);
+        let entries = block.entries().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0], (b"a".to_vec(), Entry::Value(b"1".to_vec())));
+        assert_eq!(entries[1], (b"b".to_vec(), Entry::Tombstone));
     }
 
     #[test]

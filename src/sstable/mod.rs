@@ -6,7 +6,7 @@
 //! +------------------+------------------+-----+-------+-------+--------+
 //! ```
 
-mod block;
+pub(crate) mod block;
 mod builder;
 mod footer;
 mod index;
