@@ -498,6 +498,122 @@ impl Db {
         &self.manifest
     }
 
+    fn live_table(&self, number: u64) -> Result<&LiveTable> {
+        self.tables
+            .iter()
+            .find(|l| l.meta.number == number)
+            .ok_or_else(|| Error::corruption(format!("table {number} is in a task but not live")))
+    }
+
+    /// Merge the tables of `task` into new tables at its output level.
+    ///
+    /// Safe ordering: the new files are fully written and synced, then the
+    /// manifest swaps old for new atomically, and only afterwards are the old
+    /// files deleted. A crash at any point leaves either the old version or the
+    /// new one live, plus at worst orphan files that the next open removes.
+    fn run_compaction(&mut self, task: Task) -> Result<CompactionReport> {
+        let Some((lo, hi)) = task.key_range() else {
+            return Err(Error::invalid("compaction task has no tables"));
+        };
+        let drop_tombstones = compaction::is_bottommost(&self.manifest, task.output_level, &lo, &hi);
+        let mut report = CompactionReport {
+            input_level: task.level,
+            output_level: task.output_level,
+            tables_in: task.all_tables().count(),
+            dropped_tombstones: drop_tombstones,
+            ..CompactionReport::default()
+        };
+        let mut sources: Vec<Source> = Vec::with_capacity(report.tables_in);
+        for meta in task.all_tables() {
+            let live = self.live_table(meta.number)?;
+            report.bytes_in += live.table.file_size();
+            report.entries_in += live.table.num_entries();
+            sources.push(Box::new(live.table.iter(None, None)));
+        }
+
+        let mut written: Vec<(u64, crate::sstable::TableSummary)> = Vec::new();
+        let outcome = self.write_merged(MergeIter::new(sources), drop_tombstones, &mut written);
+        if let Err(e) = outcome {
+            for (number, _) in &written {
+                let _ = fs::remove_file(sst_path(&self.dir, *number));
+            }
+            return Err(e);
+        }
+
+        let mut added = Vec::with_capacity(written.len());
+        let mut fresh = Vec::with_capacity(written.len());
+        for (number, summary) in &written {
+            let meta = TableMeta {
+                number: *number,
+                level: task.output_level,
+                file_size: summary.file_size,
+                num_entries: summary.num_entries,
+                smallest: summary.first_key.clone().unwrap_or_default(),
+                largest: summary.last_key.clone().unwrap_or_default(),
+            };
+            let table = Table::open_with(&summary.path, *number, Some(self.cache.clone()))?;
+            report.bytes_out += summary.file_size;
+            report.entries_out += summary.num_entries;
+            added.push(meta.clone());
+            fresh.push(LiveTable { meta, table });
+        }
+        report.tables_out = fresh.len();
+
+        let obsolete = task.obsolete_numbers();
+        self.commit(&VersionEdit { added, removed: obsolete.clone() })?;
+        self.tables.retain(|l| !obsolete.contains(&l.meta.number));
+        self.tables.extend(fresh);
+        self.sort_tables();
+        for number in &obsolete {
+            self.cache.evict_table(*number);
+            match fs::remove_file(sst_path(&self.dir, *number)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        self.stats.compactions += 1;
+        self.stats.compaction_bytes_written += report.bytes_out;
+        self.stats.compaction_entries_dropped += report.entries_in - report.entries_out;
+        Ok(report)
+    }
+
+    /// Stream `merged` into one or more new tables, splitting at the target size.
+    fn write_merged(
+        &mut self,
+        merged: MergeIter,
+        drop_tombstones: bool,
+        written: &mut Vec<(u64, crate::sstable::TableSummary)>,
+    ) -> Result<()> {
+        let target = self.options.target_table_bytes;
+        let mut current: Option<(u64, TableBuilder)> = None;
+        for item in merged {
+            let (key, entry) = item?;
+            if drop_tombstones && entry.is_tombstone() {
+                continue;
+            }
+            if current.is_none() {
+                let number = self.manifest.allocate_file_number();
+                let builder = TableBuilder::create(sst_path(&self.dir, number), self.options.table.clone())?;
+                current = Some((number, builder));
+            }
+            let (number, builder) = current.as_mut().expect("builder was just created");
+            if let Err(e) = builder.add(&key, &entry) {
+                let _ = fs::remove_file(sst_path(&self.dir, *number));
+                return Err(e);
+            }
+            if builder.size_estimate() >= target {
+                let (number, builder) = current.take().expect("builder is open");
+                written.push((number, builder.finish()?));
+            }
+        }
+        if let Some((number, builder)) = current {
+            written.push((number, builder.finish()?));
+        }
+        Ok(())
+    }
+
     // @@DB_IMPL
 
     /// Flush buffered writes; called automatically on drop.
