@@ -1,0 +1,112 @@
+mod common;
+
+use common::temp_dir;
+use stratum::{Db, Options};
+
+fn opts() -> Options {
+    Options::new()
+        .memtable_bytes(1024)
+        .block_size(128)
+        .l0_compaction_trigger(0)
+        .level_base_bytes(8 * 1024)
+        .target_table_bytes(2048)
+        .max_levels(4)
+}
+
+fn sst_files(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".sst"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn load(db: &mut Db, range: std::ops::Range<u32>, tag: &str) {
+    for i in range {
+        db.put(
+            format!("key-{i:04}").as_bytes(),
+            format!("{tag}-{i}").as_bytes(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn compact_all_merges_everything_into_the_bottom_level() {
+    let dir = temp_dir("compact-all");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    load(&mut db, 0..600, "v1");
+    let before = db.stats();
+    assert!(before.num_tables > 4, "{before}");
+    let report = db.compact_all().unwrap().unwrap();
+    assert_eq!(report.output_level, 3);
+    assert_eq!(report.entries_in, 600);
+    assert_eq!(report.entries_out, 600);
+    let after = db.stats();
+    assert_eq!(after.tables_per_level[..3], [0, 0, 0]);
+    assert_eq!(after.table_entries, 600);
+    assert_eq!(db.get(b"key-0123").unwrap(), Some(b"v1-123".to_vec()));
+    assert_eq!(
+        sst_files(&dir).len(),
+        after.num_tables,
+        "obsolete files must be deleted"
+    );
+}
+
+#[test]
+fn compaction_drops_shadowed_versions() {
+    let dir = temp_dir("compact-shadow");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    for round in 0..4 {
+        load(&mut db, 0..100, &format!("round{round}"));
+        db.flush().unwrap();
+    }
+    let report = db.compact_all().unwrap().unwrap();
+    assert_eq!(report.entries_in, 400);
+    assert_eq!(report.entries_out, 100);
+    assert_eq!(db.stats().compaction_entries_dropped, 300);
+    assert_eq!(db.get(b"key-0042").unwrap(), Some(b"round3-42".to_vec()));
+}
+
+#[test]
+fn tombstones_disappear_when_compacted_into_the_bottom_level() {
+    let dir = temp_dir("compact-tombstones");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    load(&mut db, 0..100, "v");
+    db.flush().unwrap();
+    for i in 0..50 {
+        db.delete(format!("key-{i:04}").as_bytes()).unwrap();
+    }
+    let report = db.compact_all().unwrap().unwrap();
+    assert!(report.dropped_tombstones);
+    assert_eq!(report.entries_out, 50, "only the survivors are rewritten");
+    assert_eq!(db.stats().table_entries, 50);
+    assert_eq!(db.get(b"key-0010").unwrap(), None);
+    assert_eq!(db.len().unwrap(), 50);
+}
+
+#[test]
+fn tombstones_are_kept_when_deeper_levels_may_hold_older_data() {
+    let dir = temp_dir("compact-keep-tombstones");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    load(&mut db, 0..100, "old");
+    db.compact_all().unwrap(); // the old data now lives at the bottom level (3)
+    db.delete(b"key-0005").unwrap();
+    db.flush().unwrap();
+    db.close().unwrap();
+
+    // Reopen with an eager trigger so the next flush compacts level 0 into level 1.
+    let mut db = Db::open(&dir, opts().l0_compaction_trigger(1)).unwrap();
+    db.put(b"key-0200", b"trigger").unwrap();
+    db.flush().unwrap();
+    let s = db.stats();
+    assert!(s.compactions >= 1, "{s}");
+    assert_eq!(
+        db.get(b"key-0005").unwrap(),
+        None,
+        "the tombstone must still shadow the old value"
+    );
+    assert!(db.manifest().tables.iter().any(|t| t.level == 3));
+}
