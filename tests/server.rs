@@ -297,3 +297,63 @@ fn connections_beyond_the_limit_are_turned_away() {
     drop(again);
     running.stop();
 }
+
+#[test]
+fn shutdown_wakes_idle_clients_and_serve_returns() {
+    let running = start("shutdown");
+    let mut idle: Vec<Raw> = (0..5).map(|_| Raw::connect(&running)).collect();
+    for c in &mut idle {
+        assert_eq!(c.call(&[b"PING"]), Value::Simple("PONG".into()));
+    }
+    assert_eq!(running.handle.stats().active, 5);
+    let addr = running.handle.addr();
+    running.stop();
+    for c in &mut idle {
+        assert!(
+            c.is_closed(),
+            "idle clients must be disconnected on shutdown"
+        );
+    }
+    assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err());
+}
+
+#[test]
+fn shutdown_is_idempotent() {
+    let running = start("shutdown-twice");
+    running.handle.shutdown();
+    running.handle.shutdown();
+    running.stop();
+}
+
+#[test]
+fn server_writes_are_durable_after_shutdown_and_reopen() {
+    let dir = temp_dir("server-durable");
+    {
+        let db = SharedDb::open(&dir, Options::new().memtable_bytes(4096)).unwrap();
+        let server = Server::bind("127.0.0.1:0", db.clone()).unwrap();
+        let handle = server.handle();
+        let thread = thread::spawn(move || server.serve());
+        let stream = TcpStream::connect(handle.addr()).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut stream = stream;
+        let mut wire = Vec::new();
+        for i in 0..300u32 {
+            let k = format!("key{i:04}");
+            encode_command(&[b"SET", k.as_bytes(), &[7u8; 50]], &mut wire);
+        }
+        encode_command(&[b"DEL", b"key0100"], &mut wire);
+        stream.write_all(&wire).unwrap();
+        for _ in 0..300 {
+            assert_eq!(read_value(&mut reader).unwrap().unwrap(), Value::ok());
+        }
+        assert_eq!(read_value(&mut reader).unwrap().unwrap(), Value::Integer(1));
+        drop(stream);
+        handle.shutdown();
+        thread.join().unwrap().unwrap();
+        db.shutdown().unwrap();
+    }
+    let db = SharedDb::open(&dir, Options::default()).unwrap();
+    assert_eq!(db.dump().unwrap().len(), 299);
+    assert_eq!(db.get(b"key0100").unwrap(), None);
+    assert_eq!(db.get(b"key0299").unwrap(), Some(vec![7u8; 50]));
+}
