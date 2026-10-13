@@ -56,7 +56,14 @@ fn random_ops_match_model_with_frequent_flushes() {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let space = 200;
-    let mut db = Db::open(&dir, Options::new().memtable_bytes(2048).block_size(128)).unwrap();
+    let mut db = Db::open(
+        &dir,
+        Options::new()
+            .memtable_bytes(2048)
+            .block_size(128)
+            .l0_compaction_trigger(0),
+    )
+    .unwrap();
 
     for step in 0..3000 {
         match rng.below(10) {
