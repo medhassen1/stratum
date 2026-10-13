@@ -483,6 +483,21 @@ impl Db {
         self.scan(start, end)?.collect_reversed()
     }
 
+    /// Block cache occupancy and hit rate.
+    pub fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
+    }
+
+    /// Drop every cached block, e.g. to measure cold reads.
+    pub fn clear_cache(&self) {
+        self.cache.clear();
+    }
+
+    /// The current manifest: which tables are live, at which level.
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
     // @@DB_IMPL
 
     /// Flush buffered writes; called automatically on drop.
