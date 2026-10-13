@@ -229,3 +229,20 @@ fn compact_on_an_empty_or_settled_database_is_a_no_op() {
     );
     assert_eq!(db.compact().unwrap(), 0);
 }
+
+#[test]
+fn output_files_respect_the_target_size() {
+    let dir = temp_dir("compact-split");
+    let mut db = Db::open(&dir, opts().target_table_bytes(1500)).unwrap();
+    load(&mut db, 0..800, "payload-payload");
+    let report = db.compact_all().unwrap().unwrap();
+    assert!(report.tables_out >= 5, "{report:?}");
+    for t in &db.manifest().tables {
+        assert!(
+            t.file_size < 1500 + 700,
+            "table {} is {} bytes",
+            t.number,
+            t.file_size
+        );
+    }
+}
