@@ -56,3 +56,16 @@ fn a_disabled_cache_never_holds_blocks() {
     assert_eq!((s.entries, s.used_bytes), (0, 0));
     assert_eq!(s.hits, 0);
 }
+
+#[test]
+fn the_cache_respects_its_byte_budget() {
+    let dir = temp_dir("cache-budget");
+    let mut db = Db::open(&dir, opts().block_cache_bytes(600)).unwrap();
+    fill(&mut db, 400);
+    for i in 0..400 {
+        db.get(format!("key-{i:04}").as_bytes()).unwrap();
+    }
+    let s = db.cache_stats();
+    assert!(s.used_bytes <= 600, "{s:?}");
+    assert!(s.entries >= 1);
+}
