@@ -58,3 +58,32 @@ fn snapshot_survives_flush() {
     assert_eq!(snap.get(b"a").unwrap(), Some(b"1".to_vec()));
     assert_eq!(db.get(b"a").unwrap(), Some(b"2".to_vec()));
 }
+
+#[test]
+fn snapshot_survives_compaction_deleting_its_files() {
+    let dir = temp_dir("snap-compact");
+    let mut db = Db::open(&dir, manual()).unwrap();
+    for round in 0..3u8 {
+        for i in 0..20u8 {
+            db.put(&[b'k', i], &[round]).unwrap();
+        }
+        db.flush().unwrap();
+    }
+    let snap = db.snapshot();
+    let before: Vec<_> = db.tables().iter().map(|t| t.path.clone()).collect();
+    assert_eq!(before.len(), 3);
+
+    for i in 0..20u8 {
+        db.put(&[b'k', i], b"latest").unwrap();
+    }
+    db.compact_all().unwrap();
+    for path in &before {
+        assert!(!path.exists(), "{} should be deleted", path.display());
+    }
+    // The files are gone from the directory but the snapshot still reads them.
+    for i in 0..20u8 {
+        assert_eq!(snap.get(&[b'k', i]).unwrap(), Some(vec![2u8]));
+        assert_eq!(db.get(&[b'k', i]).unwrap(), Some(b"latest".to_vec()));
+    }
+    assert_eq!(snap.table_count(), 3);
+}
