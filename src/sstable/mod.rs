@@ -168,7 +168,7 @@ mod tests {
         let first = t.get(b"key-000100").unwrap();
         assert_eq!(cache.stats().misses, 1);
         assert_eq!(t.get(b"key-000100").unwrap(), first);
-        assert_eq!(t.get(b"key-000101").unwrap().is_some(), true);
+        assert!(t.get(b"key-000101").unwrap().is_some());
         let s = cache.stats();
         assert_eq!((s.hits, s.misses), (2, 1));
         assert_eq!(cache.evict_table(7), 1);
