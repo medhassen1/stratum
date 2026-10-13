@@ -1,8 +1,6 @@
 mod common;
 
 use common::temp_dir;
-use std::sync::Arc;
-use std::thread;
 use stratum::{Options, SharedDb, WriteBatch};
 
 fn open(name: &str) -> SharedDb {
@@ -30,7 +28,14 @@ fn clones_share_one_database() {
     assert_eq!(db.get(b"from-b").unwrap(), Some(b"2".to_vec()));
 }
 
-#[allow(dead_code)]
-fn unused(_: Arc<()>, _: WriteBatch) {
-    let _ = thread::current();
+#[test]
+fn write_batch_is_applied_together() {
+    let db = open("batch");
+    db.put(b"old", b"x").unwrap();
+    let mut batch = WriteBatch::new();
+    batch.put(b"a", b"1").put(b"b", b"2").delete(b"old");
+    db.write(&batch).unwrap();
+    assert!(db.contains(b"a").unwrap() && db.contains(b"b").unwrap());
+    assert!(!db.contains(b"old").unwrap());
+    db.write(&WriteBatch::new()).unwrap();
 }
