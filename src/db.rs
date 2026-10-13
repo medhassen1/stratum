@@ -342,6 +342,7 @@ impl Db {
         self.mem.clear();
         self.reset_wal()?;
         self.stats.flushes += 1;
+        self.maybe_compact()?;
         Ok(())
     }
 
@@ -612,6 +613,40 @@ impl Db {
             written.push((number, builder.finish()?));
         }
         Ok(())
+    }
+
+    /// Run compactions until the planner has nothing left to do (bounded, so
+    /// a misconfiguration cannot loop forever). Returns how many ran.
+    fn maybe_compact(&mut self) -> Result<usize> {
+        let mut ran = 0;
+        while ran < 64 {
+            let Some(task) = compaction::pick(&self.manifest, &self.options) else { break };
+            self.run_compaction(task)?;
+            ran += 1;
+        }
+        Ok(ran)
+    }
+
+    /// Run any compactions the size and count thresholds call for.
+    /// Returns how many ran. Flushes call this automatically unless
+    /// `Options::l0_compaction_trigger` is 0.
+    pub fn compact(&mut self) -> Result<usize> {
+        self.maybe_compact()
+    }
+
+    /// Flush the memtable, then merge every table into the bottom level,
+    /// discarding shadowed versions and tombstones. `None` if the database
+    /// has no tables.
+    pub fn compact_all(&mut self) -> Result<Option<CompactionReport>> {
+        self.flush()?;
+        let Some(task) = compaction::pick_full(&self.manifest, &self.options) else {
+            return Ok(None);
+        };
+        // A lone table already at the bottom needs no rewrite.
+        if task.inputs.is_empty() && task.overlaps.len() == 1 {
+            return Ok(None);
+        }
+        self.run_compaction(task).map(Some)
     }
 
     // @@DB_IMPL
