@@ -25,6 +25,7 @@ pub mod batch;
 pub mod bloom;
 pub mod cache;
 pub mod checksum;
+pub mod compaction;
 pub mod db;
 pub mod encoding;
 pub mod error;
