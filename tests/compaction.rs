@@ -172,3 +172,27 @@ fn compacted_state_survives_reopen() {
     assert_eq!(s.orphans_removed, 0);
     assert!(!s.migrated_manifest);
 }
+
+#[test]
+fn level_one_and_deeper_tables_never_overlap() {
+    let dir = temp_dir("compact-disjoint");
+    let mut db = Db::open(&dir, opts().l0_compaction_trigger(2).level_base_bytes(4000)).unwrap();
+    for round in 0..5 {
+        for i in (0..600).rev() {
+            if (i + round) % 3 != 0 {
+                db.put(
+                    format!("key-{i:04}").as_bytes(),
+                    format!("r{round}").as_bytes(),
+                )
+                .unwrap();
+            }
+        }
+    }
+    db.manifest().validate().unwrap();
+    for level in 1..4 {
+        let tables = db.manifest().level_tables(level);
+        for pair in tables.windows(2) {
+            assert!(pair[0].largest < pair[1].smallest, "level {level} overlaps");
+        }
+    }
+}
