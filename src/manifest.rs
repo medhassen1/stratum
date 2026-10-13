@@ -296,5 +296,31 @@ mod tests {
         assert_eq!(Manifest::decode(&empty.encode()).unwrap(), empty);
     }
 
+    #[test]
+    fn decode_rejects_damage() {
+        let bytes = sample().encode();
+        for i in 0..bytes.len() {
+            let mut bad = bytes.clone();
+            bad[i] ^= 0x04;
+            assert!(Manifest::decode(&bad).is_err(), "flip at {i} accepted");
+        }
+        assert!(Manifest::decode(&bytes[..bytes.len() - 1]).is_err());
+        assert!(Manifest::decode(&[]).is_err());
+    }
+
+    #[test]
+    fn validate_catches_duplicates_overlaps_and_bad_numbers() {
+        let mut m = sample();
+        assert!(m.validate().is_ok());
+        m.tables.push(meta(5, 2, "a", "b"));
+        assert!(m.validate().unwrap_err().is_corruption());
+        let mut m = sample();
+        m.tables.push(meta(6, 1, "f", "h")); // overlaps level 1 tables
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        m.tables.push(meta(10, 0, "a", "b")); // not below next_file_number
+        assert!(m.validate().is_err());
+    }
+
     // @@MANIFEST_TESTS
 }
