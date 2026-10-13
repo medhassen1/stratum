@@ -204,7 +204,7 @@ impl Manifest {
     pub fn level_tables(&self, level: u32) -> Vec<&TableMeta> {
         let mut at: Vec<&TableMeta> = self.tables.iter().filter(|t| t.level == level).collect();
         if level == 0 {
-            at.sort_by(|a, b| b.number.cmp(&a.number));
+            at.sort_by_key(|t| std::cmp::Reverse(t.number));
         } else {
             at.sort_by(|a, b| a.smallest.cmp(&b.smallest));
         }
