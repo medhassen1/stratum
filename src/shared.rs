@@ -23,7 +23,9 @@ use std::time::Duration;
 use crate::batch::WriteBatch;
 use crate::db::Db;
 use crate::error::{Error, Result};
+use crate::iter::Scan;
 use crate::options::Options;
+use crate::snapshot::Snapshot;
 
 /// How often an idle worker re-checks for work on its own.
 const POLL: Duration = Duration::from_millis(100);
@@ -278,6 +280,36 @@ impl SharedDb {
         db.write(&batch)?;
         self.core.after_write(&mut db)?;
         Ok(count)
+    }
+
+    /// Freeze the current state for repeatable reads on any thread.
+    pub fn snapshot(&self) -> Snapshot {
+        read(&self.core.db).snapshot()
+    }
+
+    /// Iterate entries with `start <= key < end`. The scan is independent of
+    /// the lock: it sees the data as of this call and never blocks writers.
+    pub fn scan(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> Result<Scan> {
+        read(&self.core.db).scan(start, end)
+    }
+
+    /// Iterate entries whose key starts with `prefix`.
+    pub fn scan_prefix(&self, prefix: &[u8]) -> Result<Scan> {
+        read(&self.core.db).scan_prefix(prefix)
+    }
+
+    /// Entries in `[start, end)` from largest key to smallest.
+    pub fn scan_reverse(
+        &self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        read(&self.core.db).scan_reverse(start, end)
+    }
+
+    /// Every entry in key order.
+    pub fn dump(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        read(&self.core.db).dump()
     }
 
     /// Stop the background worker and make buffered writes durable. Further
