@@ -35,6 +35,14 @@ fn main() -> stratum::Result<()> {
     }
     let read = start.elapsed();
 
+    let start = Instant::now();
+    let scanned = db.scan(None, None)?.count();
+    let scan = start.elapsed();
+
+    let start = Instant::now();
+    let report = db.compact_all()?;
+    let compact = start.elapsed();
+
     let stats = db.stats();
     println!(
         "writes: {n} in {:.2?} ({:.0}/s)",
@@ -45,6 +53,21 @@ fn main() -> stratum::Result<()> {
         "reads:  {found} in {:.2?} ({:.0}/s)",
         read,
         found as f64 / read.as_secs_f64()
+    );
+    println!(
+        "scan:   {scanned} entries in {:.2?} ({:.0}/s)",
+        scan,
+        scanned as f64 / scan.as_secs_f64()
+    );
+    if let Some(r) = report {
+        println!(
+            "compact_all: {} -> {} tables in {:.2?}",
+            r.tables_in, r.tables_out, compact
+        );
+    }
+    println!(
+        "cache:  {:.1}% hit rate",
+        db.cache_stats().hit_rate() * 100.0
     );
     println!(
         "tables: {} totalling {} bytes",
