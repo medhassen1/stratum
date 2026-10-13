@@ -89,8 +89,6 @@ impl MergeIter {
         }
         best
     }
-
-    // @@MERGE_IMPL
 }
 
 impl Iterator for MergeIter {
@@ -192,8 +190,6 @@ impl Iterator for Scan {
         }
     }
 }
-
-// @@ITER_TYPES
 
 #[cfg(test)]
 mod tests {
@@ -325,6 +321,4 @@ mod tests {
             .collect();
         assert_eq!(keys, vec![b"c".to_vec(), b"b".to_vec(), b"a".to_vec()]);
     }
-
-    // @@ITER_TESTS
 }

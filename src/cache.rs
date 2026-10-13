@@ -232,8 +232,6 @@ impl<K: Clone + Eq + Hash, V> LruCache<K, V> {
         }
         out
     }
-
-    // @@LRU_IMPL
 }
 
 /// Hit and miss counters plus current occupancy.
@@ -339,11 +337,8 @@ impl BlockCache {
     }
 }
 
-// @@CACHE_TYPES
-
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use super::*;
 
     fn cache(cap: usize) -> LruCache<&'static str, u32> {
@@ -483,6 +478,4 @@ mod tests {
         assert_eq!(c.stats().entries, 2);
         assert!(c.get(1, 4).is_some() && c.get(1, 0).is_none());
     }
-
-    // @@CACHE_TESTS
 }
