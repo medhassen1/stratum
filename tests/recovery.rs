@@ -63,3 +63,22 @@ fn leftover_temporary_files_are_removed() {
     assert_eq!(db.dump().unwrap(), expected);
     assert!(names(&dir, ".tmp").is_empty());
 }
+
+#[test]
+fn orphan_tables_are_deleted_and_never_served() {
+    let dir = temp_dir("rec-orphan");
+    let expected = populate(&dir);
+    let live = names(&dir, ".sst");
+    // An unreferenced table, as left by a flush that died before updating the manifest.
+    fs::copy(dir.join(&live[0]), dir.join("000500.sst")).unwrap();
+    fs::copy(dir.join(&live[1]), dir.join("000501.sst")).unwrap();
+
+    let mut db = Db::open(&dir, opts()).unwrap();
+    assert_eq!(db.stats().orphans_removed, 2);
+    assert_eq!(names(&dir, ".sst"), live);
+    assert_eq!(db.dump().unwrap(), expected);
+    db.put(b"fresh", b"x").unwrap();
+    db.flush().unwrap();
+    let newest = names(&dir, ".sst").pop().unwrap();
+    assert!(newest.as_str() > "000501.sst", "file numbers must not be reused: {newest}");
+}
