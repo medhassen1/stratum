@@ -117,7 +117,7 @@ fn writers_match_their_models_while_readers_check_invariants() {
             while !done.load(Ordering::SeqCst) {
                 db.flush().unwrap();
                 db.compact().unwrap();
-                if n % 7 == 0 {
+                if n.is_multiple_of(7) {
                     db.compact_all().unwrap();
                 }
                 n += 1;
