@@ -9,6 +9,9 @@ use crate::error::Error;
 use crate::protocol::Value;
 use crate::shared::SharedDb;
 
+/// One key and its value.
+type Row = (Vec<u8>, Vec<u8>);
+
 /// The outcome of one command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reply {
@@ -57,6 +60,7 @@ pub fn execute(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
         "EXISTS" => exists(db, rest),
         "MGET" => mget(db, rest),
         "MSET" => mset(db, rest),
+        "SCAN" => scan(db, rest),
         "QUIT" => Reply {
             value: Value::ok(),
             close: true,
@@ -146,6 +150,96 @@ fn mset(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
     }
     match db.write(&batch) {
         Ok(()) => Reply::ok(Value::ok()),
+        Err(e) => e.into(),
+    }
+}
+
+/// Rows returned by `SCAN` when no `LIMIT` is given.
+pub const DEFAULT_SCAN_LIMIT: usize = 1000;
+/// The most rows one `SCAN` may return.
+pub const MAX_SCAN_LIMIT: usize = 100_000;
+
+/// `SCAN [FROM key] [TO key] [PREFIX p] [LIMIT n] [REVERSE] [KEYS]`
+///
+/// Replies with an array of `[key, value]` pairs, or of bare keys with `KEYS`.
+/// `FROM` is inclusive, `TO` exclusive. `PREFIX` cannot be combined with
+/// `FROM` or `TO`.
+fn scan(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
+    let mut from: Option<&[u8]> = None;
+    let mut to: Option<&[u8]> = None;
+    let mut prefix: Option<&[u8]> = None;
+    let mut limit = DEFAULT_SCAN_LIMIT;
+    let (mut reverse, mut keys_only) = (false, false);
+    let mut i = 0;
+    while i < args.len() {
+        let option = String::from_utf8_lossy(&args[i]).to_ascii_uppercase();
+        let mut value = |what: &str| -> Result<&[u8], Reply> {
+            i += 1;
+            args.get(i)
+                .map(|v| v.as_slice())
+                .ok_or_else(|| Reply::error(format!("{what} needs a value")))
+        };
+        match option.as_str() {
+            "FROM" => match value("FROM") {
+                Ok(v) => from = Some(v),
+                Err(r) => return r,
+            },
+            "TO" => match value("TO") {
+                Ok(v) => to = Some(v),
+                Err(r) => return r,
+            },
+            "PREFIX" => match value("PREFIX") {
+                Ok(v) => prefix = Some(v),
+                Err(r) => return r,
+            },
+            "LIMIT" => {
+                let raw = match value("LIMIT") {
+                    Ok(v) => v,
+                    Err(r) => return r,
+                };
+                match std::str::from_utf8(raw)
+                    .ok()
+                    .and_then(|t| t.parse::<usize>().ok())
+                {
+                    Some(n) if (1..=MAX_SCAN_LIMIT).contains(&n) => limit = n,
+                    _ => return Reply::error(format!("LIMIT must be 1 to {MAX_SCAN_LIMIT}")),
+                }
+            }
+            "REVERSE" => reverse = true,
+            "KEYS" => keys_only = true,
+            other => return Reply::error(format!("unknown SCAN option '{other}'")),
+        }
+        i += 1;
+    }
+    if prefix.is_some() && (from.is_some() || to.is_some()) {
+        return Reply::error("PREFIX cannot be combined with FROM or TO");
+    }
+
+    let (start, end) = match prefix {
+        Some(p) => (Some(p), crate::db::Db::prefix_end(p)),
+        None => (from, to.map(|t| t.to_vec())),
+    };
+    let rows: Result<Vec<Row>, Error> = if reverse {
+        db.scan_reverse(start, end.as_deref()).map(|mut rows| {
+            rows.truncate(limit);
+            rows
+        })
+    } else {
+        db.scan(start, end.as_deref())
+            .and_then(|scan| scan.take(limit).collect())
+    };
+    match rows {
+        Ok(rows) => Reply::ok(Value::Array(
+            rows.into_iter()
+                .map(|(k, v)| {
+                    if keys_only {
+                        Value::Bulk(k)
+                    } else {
+                        Value::Array(vec![Value::Bulk(k), Value::Bulk(v)])
+                    }
+                })
+                .collect(),
+        )),
         Err(e) => e.into(),
     }
 }
@@ -265,5 +359,95 @@ mod tests {
         ];
         assert!(matches!(execute(&db, &args).value, Value::Error(_)));
         assert_eq!(run(&db, "GET ok"), Value::Null);
+    }
+
+    fn seed_scan(db: &SharedDb) {
+        for (k, v) in [
+            ("a1", "1"),
+            ("a2", "2"),
+            ("b1", "3"),
+            ("b2", "4"),
+            ("c1", "5"),
+        ] {
+            run(db, &format!("SET {k} {v}"));
+        }
+    }
+
+    fn pairs(v: Value) -> Vec<(String, String)> {
+        let Value::Array(rows) = v else {
+            panic!("expected array, got {v:?}")
+        };
+        rows.into_iter()
+            .map(|row| {
+                let Value::Array(kv) = row else {
+                    panic!("expected pair")
+                };
+                let (Value::Bulk(k), Value::Bulk(v)) = (&kv[0], &kv[1]) else {
+                    panic!("bulk pair")
+                };
+                (
+                    String::from_utf8_lossy(k).into_owned(),
+                    String::from_utf8_lossy(v).into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn keys(v: Value) -> Vec<String> {
+        let Value::Array(items) = v else {
+            panic!("expected array, got {v:?}")
+        };
+        items
+            .into_iter()
+            .map(|i| match i {
+                Value::Bulk(k) => String::from_utf8_lossy(&k).into_owned(),
+                other => panic!("expected bulk, got {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scan_everything_in_order() {
+        let db = db("scan-all");
+        seed_scan(&db);
+        let rows = pairs(run(&db, "SCAN"));
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0], ("a1".into(), "1".into()));
+        assert_eq!(rows[4], ("c1".into(), "5".into()));
+    }
+
+    #[test]
+    fn scan_bounds_prefix_limit_reverse_and_keys() {
+        let db = db("scan-opts");
+        seed_scan(&db);
+        assert_eq!(
+            keys(run(&db, "SCAN FROM a2 TO c1 KEYS")),
+            ["a2", "b1", "b2"]
+        );
+        assert_eq!(keys(run(&db, "scan prefix b keys")), ["b1", "b2"]);
+        assert_eq!(keys(run(&db, "SCAN LIMIT 2 KEYS")), ["a1", "a2"]);
+        assert_eq!(keys(run(&db, "SCAN REVERSE LIMIT 2 KEYS")), ["c1", "b2"]);
+        assert_eq!(
+            keys(run(&db, "SCAN FROM b1 REVERSE KEYS")),
+            ["c1", "b2", "b1"]
+        );
+        assert_eq!(pairs(run(&db, "SCAN PREFIX zzz")), vec![]);
+    }
+
+    #[test]
+    fn scan_option_errors() {
+        let db = db("scan-errors");
+        for line in [
+            "SCAN LIMIT",
+            "SCAN LIMIT 0",
+            "SCAN LIMIT x",
+            "SCAN LIMIT 100001",
+            "SCAN FROM",
+            "SCAN BOGUS",
+            "SCAN PREFIX a FROM b",
+            "SCAN FROM z TO a",
+        ] {
+            assert!(matches!(run(&db, line), Value::Error(_)), "{line}");
+        }
     }
 }
