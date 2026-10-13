@@ -175,3 +175,52 @@ fn stats_flush_compact_and_sequence() {
     assert!(stats.contains("sequence:           10"), "{stats}");
     running.stop();
 }
+
+#[test]
+fn connecting_to_a_closed_port_is_an_io_error() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let err = Client::connect(addr).unwrap_err();
+    assert!(matches!(err, stratum::Error::Io(_)), "{err}");
+    let err = Client::connect_timeout(&addr, Duration::from_millis(500)).unwrap_err();
+    assert!(matches!(err, stratum::Error::Io(_)), "{err}");
+}
+
+#[test]
+fn a_dropped_server_surfaces_as_an_error_not_a_hang() {
+    let running = start("c-dropped");
+    let mut c = running.client();
+    c.ping().unwrap();
+    running.stop();
+    let err = c.ping().unwrap_err();
+    assert!(
+        matches!(err, stratum::Error::Io(_) | stratum::Error::Protocol(_)),
+        "{err}"
+    );
+}
+
+#[test]
+fn concurrent_clients_see_each_others_writes() {
+    let running = start("c-concurrent");
+    let addr = running.handle.addr();
+    let workers: Vec<_> = (0..6u8)
+        .map(|t| {
+            thread::spawn(move || {
+                let mut c = Client::connect(addr).unwrap();
+                for i in 0..50u8 {
+                    c.set(&[b't', t, i], &[t, i]).unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    let mut c = running.client();
+    let rows = c.scan(&ScanOptions::new().limit(1000)).unwrap();
+    assert_eq!(rows.len(), 300);
+    assert!(rows.windows(2).all(|w| w[0].0 < w[1].0));
+    assert_eq!(running.db.stats().puts, 300);
+    running.stop();
+}
