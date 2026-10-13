@@ -226,7 +226,36 @@ impl Manifest {
         Ok(())
     }
 
+    /// Atomically replace the manifest in `dir` with this one.
+    pub fn save(&mut self, dir: &Path) -> Result<()> {
+        self.generation += 1;
+        let bytes = self.encode();
+        let tmp = dir.join(MANIFEST_TMP_NAME);
+        let mut file = File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, dir.join(MANIFEST_NAME))?;
+        sync_dir(dir)?;
+        Ok(())
+    }
+
+    /// Read the manifest from `dir`; `Ok(None)` if the database predates manifests.
+    pub fn load(dir: &Path) -> Result<Option<Manifest>> {
+        match fs::read(dir.join(MANIFEST_NAME)) {
+            Ok(bytes) => Manifest::decode(&bytes).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     // @@MANIFEST_IMPL
+}
+
+/// Make a rename or file creation in `dir` durable.
+pub fn sync_dir(dir: &Path) -> Result<()> {
+    File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
