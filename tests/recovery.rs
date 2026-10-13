@@ -109,3 +109,19 @@ fn a_manifest_that_lists_a_missing_table_is_corruption() {
     assert!(err.is_corruption(), "{err}");
     assert!(err.to_string().contains("missing"), "{err}");
 }
+
+#[test]
+fn a_damaged_manifest_is_reported_not_ignored() {
+    let dir = temp_dir("rec-bad-manifest");
+    populate(&dir);
+    let mut bytes = fs::read(dir.join("MANIFEST")).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xFF;
+    fs::write(dir.join("MANIFEST"), bytes).unwrap();
+    let err = Db::open(&dir, opts()).unwrap_err();
+    assert!(err.is_corruption(), "{err}");
+    assert!(
+        names(&dir, ".sst").len() > 1,
+        "a bad manifest must not delete tables"
+    );
+}
