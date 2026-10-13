@@ -1,0 +1,88 @@
+mod common;
+
+use std::io::{BufReader, Write};
+use std::net::TcpStream;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use common::temp_dir;
+use stratum::protocol::{encode_command, read_value, Value};
+use stratum::{Options, Server, ServerConfig, ServerHandle, SharedDb};
+
+struct Running {
+    handle: ServerHandle,
+    thread: Option<JoinHandle<stratum::Result<()>>>,
+}
+
+impl Running {
+    fn stop(mut self) {
+        self.handle.shutdown();
+        self.thread.take().unwrap().join().unwrap().unwrap();
+    }
+}
+
+fn start_with(name: &str, config: ServerConfig) -> Running {
+    let db = SharedDb::open(temp_dir(name), Options::default()).unwrap();
+    let server = Server::bind_with("127.0.0.1:0", db.clone(), config).unwrap();
+    let handle = server.handle();
+    let thread = thread::spawn(move || server.serve());
+    Running {
+        handle,
+        thread: Some(thread),
+    }
+}
+
+fn start(name: &str) -> Running {
+    start_with(name, ServerConfig::default())
+}
+
+/// A bare TCP client that speaks the protocol by hand.
+struct Raw {
+    stream: TcpStream,
+    reader: BufReader<TcpStream>,
+}
+
+impl Raw {
+    fn connect(running: &Running) -> Raw {
+        let stream = TcpStream::connect(running.handle.addr()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        Raw { stream, reader }
+    }
+
+    fn send(&mut self, args: &[&[u8]]) {
+        let mut wire = Vec::new();
+        encode_command(args, &mut wire);
+        self.stream.write_all(&wire).unwrap();
+    }
+
+    fn send_raw(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).unwrap();
+    }
+
+    fn reply(&mut self) -> Value {
+        read_value(&mut self.reader)
+            .unwrap()
+            .expect("server closed the connection")
+    }
+
+    fn call(&mut self, args: &[&[u8]]) -> Value {
+        self.send(args);
+        self.reply()
+    }
+}
+
+#[test]
+fn ping_over_arrays_and_inline_lines() {
+    let running = start("ping");
+    let mut c = Raw::connect(&running);
+    assert_eq!(c.call(&[b"PING"]), Value::Simple("PONG".into()));
+    c.send_raw(b"PING\r\n");
+    assert_eq!(c.reply(), Value::Simple("PONG".into()));
+    c.send_raw(b"ping hello\n");
+    assert_eq!(c.reply(), Value::bulk("hello"));
+    drop(c);
+    running.stop();
+}
