@@ -157,3 +157,31 @@ fn scan_rejects_conflicting_options() {
     assert_eq!(code, 3);
     assert!(err.contains("scan start is after scan end"), "{err}");
 }
+
+#[test]
+fn manifest_and_compact_commands() {
+    let dir = temp_dir("cli-compact");
+    seed(&dir);
+    for _ in 0..3 {
+        assert_eq!(stratum(&dir, &["--no-compaction", "flush"]).0, 0);
+        assert_eq!(stratum(&dir, &["--no-compaction", "put", "k", "v"]).0, 0);
+    }
+    let (code, out, _) = stratum(&dir, &["manifest"]);
+    assert_eq!(code, 0);
+    assert!(out.starts_with("generation: "), "{out}");
+    assert!(out.contains("level  table"), "{out}");
+    let (code, out, _) = stratum(&dir, &["compact", "--full"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("at level 3"), "{out}");
+    let (_, out, _) = stratum(&dir, &["manifest"]);
+    assert!(
+        out.lines().filter(|l| l.starts_with("3 ")).count() >= 1,
+        "{out}"
+    );
+    assert!(!out.lines().any(|l| l.starts_with("0 ")), "{out}");
+    let (_, out, _) = stratum(&dir, &["compact"]);
+    assert_eq!(out, "ran 0 compactions\n");
+    let (_, out, _) = stratum(&dir, &["stats"]);
+    assert!(out.contains("compactions:"), "{out}");
+    assert!(out.contains("block cache:"), "{out}");
+}
