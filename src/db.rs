@@ -12,6 +12,7 @@ use crate::batch::WriteBatch;
 use crate::cache::BlockCache;
 use crate::error::{Error, Result};
 use crate::files::{list_sst_numbers, sst_path, wal_path};
+use crate::iter::{source_from_vec, Scan, Source};
 use crate::lock::DirLock;
 use crate::manifest::{Manifest, TableMeta, VersionEdit, MANIFEST_TMP_NAME};
 use crate::memtable::{Entry, MemTable};
@@ -396,6 +397,40 @@ impl Db {
         s.manifest_generation = self.manifest.generation;
         s
     }
+
+    /// Every source for a range scan, newest first: the memtable (snapshotted
+    /// so the scan does not borrow the database), then each live table.
+    fn scan_sources(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> Vec<Source> {
+        let mut sources: Vec<Source> = Vec::with_capacity(self.tables.len() + 1);
+        let snapshot: Vec<(Vec<u8>, Entry)> =
+            self.mem.range(start, end).map(|(k, e)| (k.to_vec(), e.clone())).collect();
+        sources.push(source_from_vec(snapshot));
+        for live in &self.tables {
+            // Skip tables whose key range cannot intersect the request.
+            if start.is_some_and(|s| live.meta.largest.as_slice() < s) {
+                continue;
+            }
+            if end.is_some_and(|e| live.meta.smallest.as_slice() >= e) {
+                continue;
+            }
+            sources.push(Box::new(live.table.iter(start, end)));
+        }
+        sources
+    }
+
+    /// Iterate live entries with `start <= key < end` in key order. `None`
+    /// leaves that side of the range open. The returned scan is independent of
+    /// the database handle: it sees the data as of this call.
+    pub fn scan(&mut self, start: Option<&[u8]>, end: Option<&[u8]>) -> Result<Scan> {
+        if let (Some(s), Some(e)) = (start, end) {
+            if s > e {
+                return Err(Error::invalid("scan start is after scan end"));
+            }
+        }
+        Ok(Scan::new(self.scan_sources(start, end)))
+    }
+
+    // @@DB_IMPL
 
     /// Flush buffered writes; called automatically on drop.
     pub fn close(mut self) -> Result<()> {
