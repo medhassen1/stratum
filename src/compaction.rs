@@ -171,5 +171,59 @@ mod tests {
         assert_eq!(pick(&m, &opts().l0_compaction_trigger(0)), None);
     }
 
+    #[test]
+    fn oversized_level_pushes_its_largest_table_down() {
+        let m = manifest(vec![
+            meta(1, 1, "a", "f", 400),
+            meta(2, 1, "g", "m", 900),
+            meta(3, 1, "n", "z", 300),
+            meta(4, 2, "h", "k", 100),
+            meta(5, 2, "x", "z", 100),
+        ]);
+        let task = pick(&m, &opts()).unwrap();
+        assert_eq!((task.level, task.output_level), (1, 2));
+        assert_eq!(numbers(&task.inputs), vec![2]);
+        assert_eq!(numbers(&task.overlaps), vec![4]);
+    }
+
+    #[test]
+    fn level_within_budget_is_left_alone() {
+        let m = manifest(vec![meta(1, 1, "a", "f", 400), meta(2, 1, "g", "m", 500)]);
+        assert_eq!(pick(&m, &opts()), None);
+    }
+
+    #[test]
+    fn bottom_level_is_never_pushed_further() {
+        let m = manifest(vec![meta(1, 3, "a", "z", 10_000_000)]);
+        assert_eq!(pick(&m, &opts()), None);
+        // with only two levels the oversize level 1 is the bottom
+        let m = manifest(vec![meta(1, 1, "a", "z", 10_000_000)]);
+        assert_eq!(pick(&m, &opts().max_levels(2)), None);
+    }
+
+    #[test]
+    fn full_compaction_merges_everything_into_the_bottom_level() {
+        let m = manifest(vec![
+            meta(1, 0, "a", "c", 10),
+            meta(2, 1, "a", "b", 10),
+            meta(3, 2, "c", "d", 10),
+            meta(4, 3, "x", "z", 10),
+        ]);
+        let task = pick_full(&m, &opts()).unwrap();
+        assert_eq!(task.output_level, 3);
+        assert_eq!(numbers(&task.inputs), vec![1, 2, 3]);
+        assert_eq!(numbers(&task.overlaps), vec![4]);
+        assert!(pick_full(&Manifest::new(), &opts()).is_none());
+    }
+
+    #[test]
+    fn tombstones_may_be_dropped_only_when_nothing_deeper_overlaps() {
+        let m = manifest(vec![meta(1, 1, "a", "z", 10), meta(2, 2, "m", "p", 10)]);
+        assert!(!is_bottommost(&m, 1, b"a", b"z"));
+        assert!(is_bottommost(&m, 1, b"a", b"l"));
+        assert!(is_bottommost(&m, 2, b"a", b"z"));
+        assert!(is_bottommost(&Manifest::new(), 1, b"a", b"z"));
+    }
+
     // @@COMPACTION_TESTS
 }
