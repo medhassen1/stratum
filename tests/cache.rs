@@ -1,0 +1,45 @@
+mod common;
+
+use common::temp_dir;
+use stratum::{Db, Options};
+
+fn opts() -> Options {
+    Options::new()
+        .memtable_bytes(1024)
+        .block_size(128)
+        .l0_compaction_trigger(0)
+}
+
+fn fill(db: &mut Db, n: u32) {
+    for i in 0..n {
+        db.put(format!("key-{i:04}").as_bytes(), b"cache-me-please")
+            .unwrap();
+    }
+    db.flush().unwrap();
+}
+
+#[test]
+fn repeated_reads_are_served_from_the_block_cache() {
+    let dir = temp_dir("cache-hits");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    fill(&mut db, 200);
+    db.clear_cache();
+    let base = db.cache_stats();
+    assert_eq!(
+        db.get(b"key-0100").unwrap(),
+        Some(b"cache-me-please".to_vec())
+    );
+    let after_first = db.cache_stats();
+    assert!(after_first.misses > base.misses);
+    assert_eq!(
+        db.get(b"key-0100").unwrap(),
+        Some(b"cache-me-please".to_vec())
+    );
+    let after_second = db.cache_stats();
+    assert_eq!(
+        after_second.misses, after_first.misses,
+        "second read must not miss"
+    );
+    assert!(after_second.hits > after_first.hits);
+    assert!(after_second.hit_rate() > 0.0);
+}
