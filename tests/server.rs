@@ -124,3 +124,24 @@ fn pipelined_commands_are_answered_in_order() {
     drop(c);
     running.stop();
 }
+
+#[test]
+fn errors_do_not_close_the_connection() {
+    let running = start("errors");
+    let mut c = Raw::connect(&running);
+    let Value::Error(m) = c.call(&[b"NOPE"]) else {
+        panic!("expected an error")
+    };
+    assert!(m.contains("unknown command 'NOPE'"), "{m}");
+    let Value::Error(m) = c.call(&[b"GET"]) else {
+        panic!("expected an error")
+    };
+    assert!(m.contains("wrong number of arguments"), "{m}");
+    let Value::Error(m) = c.call(&[b"SET", b"", b"v"]) else {
+        panic!("expected an error")
+    };
+    assert!(m.contains("invalid argument"), "{m}");
+    assert_eq!(c.call(&[b"PING"]), Value::Simple("PONG".into()));
+    drop(c);
+    running.stop();
+}
