@@ -103,3 +103,24 @@ fn set_get_del_round_trip_with_binary_values() {
     drop(c);
     running.stop();
 }
+
+#[test]
+fn pipelined_commands_are_answered_in_order() {
+    let running = start("pipeline");
+    let mut c = Raw::connect(&running);
+    let mut wire = Vec::new();
+    for i in 0..200u32 {
+        let k = format!("k{i:03}");
+        encode_command(&[b"SET", k.as_bytes(), b"v"], &mut wire);
+        encode_command(&[b"GET", k.as_bytes()], &mut wire);
+    }
+    encode_command(&[b"PING", b"done"], &mut wire);
+    c.send_raw(&wire);
+    for _ in 0..200 {
+        assert_eq!(c.reply(), Value::ok());
+        assert_eq!(c.reply(), Value::bulk("v"));
+    }
+    assert_eq!(c.reply(), Value::bulk("done"));
+    drop(c);
+    running.stop();
+}
