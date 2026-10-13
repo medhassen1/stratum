@@ -1,6 +1,6 @@
 mod common;
 
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -60,6 +60,12 @@ impl Raw {
 
     fn send_raw(&mut self, bytes: &[u8]) {
         self.stream.write_all(bytes).unwrap();
+    }
+
+    /// True once the server has closed its side of the connection.
+    fn is_closed(&mut self) -> bool {
+        let mut byte = [0u8; 1];
+        matches!(self.reader.read(&mut byte), Ok(0) | Err(_))
     }
 
     fn reply(&mut self) -> Value {
@@ -143,5 +149,29 @@ fn errors_do_not_close_the_connection() {
     assert!(m.contains("invalid argument"), "{m}");
     assert_eq!(c.call(&[b"PING"]), Value::Simple("PONG".into()));
     drop(c);
+    running.stop();
+}
+
+#[test]
+fn protocol_violations_get_an_error_and_a_closed_connection() {
+    let running = start("violation");
+    let mut c = Raw::connect(&running);
+    c.send_raw(b"*1\r\n:5\r\n");
+    let Value::Error(m) = c.reply() else {
+        panic!("expected an error")
+    };
+    assert!(m.starts_with("ERR protocol error"), "{m}");
+    assert!(c.is_closed());
+
+    let mut c = Raw::connect(&running);
+    c.send_raw(b"SET \"unterminated value\r\n");
+    assert!(matches!(c.reply(), Value::Error(_)));
+    assert!(c.is_closed());
+
+    // The server itself is unharmed.
+    let mut ok = Raw::connect(&running);
+    assert_eq!(ok.call(&[b"PING"]), Value::Simple("PONG".into()));
+    assert_eq!(running.handle.stats().protocol_errors, 2);
+    drop(ok);
     running.stop();
 }
