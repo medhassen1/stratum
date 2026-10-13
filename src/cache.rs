@@ -59,6 +59,23 @@ impl<K: Clone + Eq + Hash, V> LruCache<K, V> {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Sum of the charges of all entries.
+    pub fn used(&self) -> usize {
+        self.used
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
     // @@LRU_IMPL
 }
 
