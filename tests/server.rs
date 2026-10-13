@@ -175,3 +175,22 @@ fn protocol_violations_get_an_error_and_a_closed_connection() {
     drop(ok);
     running.stop();
 }
+
+#[test]
+fn quit_replies_ok_then_closes() {
+    let running = start("quit");
+    let mut c = Raw::connect(&running);
+    assert_eq!(c.call(&[b"QUIT"]), Value::ok());
+    assert!(c.is_closed());
+    running.stop();
+}
+
+#[test]
+fn blank_inline_lines_are_ignored() {
+    let running = start("blank");
+    let mut c = Raw::connect(&running);
+    c.send_raw(b"\r\n\r\n   \r\nPING\r\n");
+    assert_eq!(c.reply(), Value::Simple("PONG".into()));
+    drop(c);
+    running.stop();
+}
