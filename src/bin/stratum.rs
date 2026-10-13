@@ -350,7 +350,10 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
 }
 
 /// Execute a `scan` command against an open database.
-fn run_scan(db: &mut Db, args: &ScanArgs) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
+/// A key and its value.
+type Row = (Vec<u8>, Vec<u8>);
+
+fn run_scan(db: &mut Db, args: &ScanArgs) -> Result<Vec<Row>, Error> {
     if args.prefix.is_some() && (args.from.is_some() || args.to.is_some()) {
         return Err(Error::InvalidArgument(
             "--prefix cannot be combined with --from or --to".into(),
