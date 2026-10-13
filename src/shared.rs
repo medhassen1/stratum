@@ -20,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLock
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::batch::WriteBatch;
 use crate::db::Db;
 use crate::error::{Error, Result};
 use crate::options::Options;
@@ -235,9 +236,23 @@ impl SharedDb {
         self.core.after_write(&mut db)
     }
 
+    /// Apply a batch atomically with respect to crashes and to other threads:
+    /// no reader sees half of it.
+    pub fn write(&self, batch: &WriteBatch) -> Result<()> {
+        self.core.check_writable()?;
+        let mut db = write(&self.core.db);
+        db.write(batch)?;
+        self.core.after_write(&mut db)
+    }
+
     /// Fetch the current value for `key`.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         read(&self.core.db).get(key)
+    }
+
+    /// True if `key` currently has a value.
+    pub fn contains(&self, key: &[u8]) -> Result<bool> {
+        read(&self.core.db).contains(key)
     }
 
     /// Stop the background worker and make buffered writes durable. Further
