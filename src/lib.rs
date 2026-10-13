@@ -17,6 +17,27 @@
 //! assert_eq!(db.get(b"answer")?, None);
 //! # Ok::<(), stratum::Error>(())
 //! ```
+//!
+//! Range scans merge the memtable with every table, newest version first:
+//!
+//! ```
+//! use stratum::{Db, Options};
+//!
+//! let dir = std::env::temp_dir().join(format!("stratum-doc-scan-{}", std::process::id()));
+//! let _ = std::fs::remove_dir_all(&dir);
+//! let mut db = Db::open(&dir, Options::default())?;
+//! for k in ["apple", "banana", "blueberry", "cherry"] {
+//!     db.put(k.as_bytes(), b"fruit")?;
+//! }
+//! db.flush()?;
+//! db.delete(b"banana")?;
+//! let keys: Vec<Vec<u8>> = db
+//!     .scan_prefix(b"b")?
+//!     .map(|row| row.map(|(k, _)| k))
+//!     .collect::<Result<_, _>>()?;
+//! assert_eq!(keys, vec![b"blueberry".to_vec()]);
+//! # Ok::<(), stratum::Error>(())
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
