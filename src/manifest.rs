@@ -148,6 +148,66 @@ impl Manifest {
         Ok(m)
     }
 
+    /// Check structural invariants: unique numbers below `next_file_number`,
+    /// and non-overlapping, sorted tables within every level above 0.
+    pub fn validate(&self) -> Result<()> {
+        let mut seen = std::collections::HashSet::new();
+        for t in &self.tables {
+            if !seen.insert(t.number) {
+                return Err(Error::corruption(format!("table {} listed twice", t.number)));
+            }
+            if t.number >= self.next_file_number {
+                return Err(Error::corruption(format!(
+                    "table {} is not below next file number {}",
+                    t.number, self.next_file_number
+                )));
+            }
+        }
+        let max_level = self.tables.iter().map(|t| t.level).max().unwrap_or(0);
+        for level in 1..=max_level {
+            let at = self.level_tables(level);
+            for pair in at.windows(2) {
+                if pair[0].largest >= pair[1].smallest {
+                    return Err(Error::corruption(format!(
+                        "tables {} and {} overlap at level {level}",
+                        pair[0].number, pair[1].number
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Tables at `level`: level 0 newest first, deeper levels by key range.
+    pub fn level_tables(&self, level: u32) -> Vec<&TableMeta> {
+        let mut at: Vec<&TableMeta> = self.tables.iter().filter(|t| t.level == level).collect();
+        if level == 0 {
+            at.sort_by(|a, b| b.number.cmp(&a.number));
+        } else {
+            at.sort_by(|a, b| a.smallest.cmp(&b.smallest));
+        }
+        at
+    }
+
+    pub fn level_bytes(&self, level: u32) -> u64 {
+        self.tables.iter().filter(|t| t.level == level).map(|t| t.file_size).sum()
+    }
+
+    pub fn max_level(&self) -> u32 {
+        self.tables.iter().map(|t| t.level).max().unwrap_or(0)
+    }
+
+    pub fn table(&self, number: u64) -> Option<&TableMeta> {
+        self.tables.iter().find(|t| t.number == number)
+    }
+
+    /// Reserve and return a fresh file number.
+    pub fn allocate_file_number(&mut self) -> u64 {
+        let n = self.next_file_number;
+        self.next_file_number += 1;
+        n
+    }
+
     // @@MANIFEST_IMPL
 }
 
