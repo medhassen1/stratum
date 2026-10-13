@@ -164,7 +164,13 @@ impl<K: Clone + Eq + Hash, V> LruCache<K, V> {
         if charge > self.capacity {
             return 0;
         }
-        let node = Node { key: key.clone(), value, charge, prev: NIL, next: NIL };
+        let node = Node {
+            key: key.clone(),
+            value,
+            charge,
+            prev: NIL,
+            next: NIL,
+        };
         let idx = match self.free.pop() {
             Some(i) => {
                 self.nodes[i] = Some(node);
@@ -269,7 +275,9 @@ pub struct BlockCache {
 
 impl fmt::Debug for BlockCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BlockCache").field("stats", &self.stats()).finish()
+        f.debug_struct("BlockCache")
+            .field("stats", &self.stats())
+            .finish()
     }
 }
 

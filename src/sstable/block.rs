@@ -118,7 +118,9 @@ impl Block {
 
     /// Decode every entry into owned pairs.
     pub fn entries(&self) -> Result<Vec<(Vec<u8>, Entry)>> {
-        self.iter().map(|item| item.map(|(k, e)| (k.to_vec(), e))).collect()
+        self.iter()
+            .map(|item| item.map(|(k, e)| (k.to_vec(), e)))
+            .collect()
     }
 
     /// Iterate entries in order.

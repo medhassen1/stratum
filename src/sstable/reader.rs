@@ -81,8 +81,19 @@ impl Table {
             None
         };
 
-        let inner = Inner { file, footer, index, bloom, id, cache };
-        Ok(Table { path, inner: Arc::new(inner), file_size })
+        let inner = Inner {
+            file,
+            footer,
+            index,
+            bloom,
+            id,
+            cache,
+        };
+        Ok(Table {
+            path,
+            inner: Arc::new(inner),
+            file_size,
+        })
     }
 
     pub fn path(&self) -> &Path {

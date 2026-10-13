@@ -127,10 +127,23 @@ mod tests {
             .max_levels(99)
             .l0_compaction_trigger(0)
             .block_cache_bytes(0);
-        assert_eq!((o.level_base_bytes, o.level_multiplier, o.target_table_bytes), (1, 2, 256));
-        assert_eq!((o.max_levels, o.l0_compaction_trigger, o.block_cache_bytes), (8, 0, 0));
+        assert_eq!(
+            (o.level_base_bytes, o.level_multiplier, o.target_table_bytes),
+            (1, 2, 256)
+        );
+        assert_eq!(
+            (o.max_levels, o.l0_compaction_trigger, o.block_cache_bytes),
+            (8, 0, 0)
+        );
         let o = Options::new().level_base_bytes(100).level_multiplier(10);
-        assert_eq!((o.level_limit_bytes(1), o.level_limit_bytes(2), o.level_limit_bytes(3)), (100, 1000, 10_000));
+        assert_eq!(
+            (
+                o.level_limit_bytes(1),
+                o.level_limit_bytes(2),
+                o.level_limit_bytes(3)
+            ),
+            (100, 1000, 10_000)
+        );
         assert_eq!(Options::new().max_levels(1).max_levels, 2);
     }
 

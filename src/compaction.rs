@@ -49,7 +49,12 @@ impl Task {
 }
 
 fn overlapping(manifest: &Manifest, level: u32, lo: &[u8], hi: &[u8]) -> Vec<TableMeta> {
-    manifest.level_tables(level).into_iter().filter(|t| t.overlaps(lo, hi)).cloned().collect()
+    manifest
+        .level_tables(level)
+        .into_iter()
+        .filter(|t| t.overlaps(lo, hi))
+        .cloned()
+        .collect()
 }
 
 /// Compact all of level 0 into level 1 if it has grown past its trigger.
@@ -64,7 +69,12 @@ fn pick_level0(manifest: &Manifest, options: &Options) -> Option<Task> {
     let lo = inputs.iter().map(|t| &t.smallest).min()?.clone();
     let hi = inputs.iter().map(|t| &t.largest).max()?.clone();
     let overlaps = overlapping(manifest, 1, &lo, &hi);
-    Some(Task { level: 0, output_level: 1, inputs, overlaps })
+    Some(Task {
+        level: 0,
+        output_level: 1,
+        inputs,
+        overlaps,
+    })
 }
 
 /// Push one table down from the first level that exceeds its size budget.
@@ -77,10 +87,19 @@ fn pick_oversized_level(manifest: &Manifest, options: &Options) -> Option<Task> 
         let victim = manifest
             .level_tables(level)
             .into_iter()
-            .max_by(|a, b| a.file_size.cmp(&b.file_size).then_with(|| b.smallest.cmp(&a.smallest)))?
+            .max_by(|a, b| {
+                a.file_size
+                    .cmp(&b.file_size)
+                    .then_with(|| b.smallest.cmp(&a.smallest))
+            })?
             .clone();
         let overlaps = overlapping(manifest, level + 1, &victim.smallest, &victim.largest);
-        return Some(Task { level, output_level: level + 1, inputs: vec![victim], overlaps });
+        return Some(Task {
+            level,
+            output_level: level + 1,
+            inputs: vec![victim],
+            overlaps,
+        });
     }
     None
 }
@@ -101,13 +120,21 @@ pub fn pick_full(manifest: &Manifest, options: &Options) -> Option<Task> {
         inputs.extend(manifest.level_tables(level).into_iter().cloned());
     }
     let overlaps: Vec<TableMeta> = manifest.level_tables(bottom).into_iter().cloned().collect();
-    Some(Task { level: 0, output_level: bottom, inputs, overlaps })
+    Some(Task {
+        level: 0,
+        output_level: bottom,
+        inputs,
+        overlaps,
+    })
 }
 
 /// True when no table deeper than `output_level` could hold older versions of
 /// keys in `[lo, hi]`, so tombstones in that range may be dropped.
 pub fn is_bottommost(manifest: &Manifest, output_level: u32, lo: &[u8], hi: &[u8]) -> bool {
-    manifest.tables.iter().all(|t| t.level <= output_level || !t.overlaps(lo, hi))
+    manifest
+        .tables
+        .iter()
+        .all(|t| t.level <= output_level || !t.overlaps(lo, hi))
 }
 
 // @@PLANNER
@@ -129,11 +156,18 @@ mod tests {
 
     fn manifest(tables: Vec<TableMeta>) -> Manifest {
         let next = tables.iter().map(|t| t.number).max().unwrap_or(0) + 1;
-        Manifest { generation: 1, next_file_number: next, tables }
+        Manifest {
+            generation: 1,
+            next_file_number: next,
+            tables,
+        }
     }
 
     fn opts() -> Options {
-        Options::new().l0_compaction_trigger(3).level_base_bytes(1000).max_levels(4)
+        Options::new()
+            .l0_compaction_trigger(3)
+            .level_base_bytes(1000)
+            .max_levels(4)
     }
 
     fn numbers(ts: &[TableMeta]) -> Vec<u64> {

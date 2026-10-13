@@ -56,7 +56,8 @@ impl Index {
 
     /// Index of the first block whose last key is `>= key`; equals `len()` when none is.
     pub fn position(&self, key: &[u8]) -> usize {
-        self.handles.partition_point(|h| h.last_key.as_slice() < key)
+        self.handles
+            .partition_point(|h| h.last_key.as_slice() < key)
     }
 
     /// Smallest key stored anywhere in the table, if known via a caller-supplied first key.

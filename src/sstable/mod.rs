@@ -131,12 +131,22 @@ mod tests {
     #[test]
     fn first_and_last_key() {
         let path = temp_file("firstlast");
-        build(&path, 40, TableOptions { block_size: 128, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            40,
+            TableOptions {
+                block_size: 128,
+                bloom_bits_per_key: 10,
+            },
+        );
         let t = Table::open(&path).unwrap();
         assert_eq!(t.first_key().unwrap(), Some(b"key-000000".to_vec()));
         assert_eq!(t.last_key(), Some(b"key-000039" as &[u8]));
         let empty = temp_file("firstlast-empty");
-        TableBuilder::create(&empty, TableOptions::default()).unwrap().finish().unwrap();
+        TableBuilder::create(&empty, TableOptions::default())
+            .unwrap()
+            .finish()
+            .unwrap();
         assert_eq!(Table::open(&empty).unwrap().first_key().unwrap(), None);
     }
 
@@ -144,7 +154,14 @@ mod tests {
     fn cached_reads_hit_after_the_first_miss() {
         use crate::cache::BlockCache;
         let path = temp_file("cached");
-        build(&path, 300, TableOptions { block_size: 256, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            300,
+            TableOptions {
+                block_size: 256,
+                bloom_bits_per_key: 10,
+            },
+        );
         let cache = BlockCache::new(1 << 20);
         let mut t = Table::open_with(&path, 7, Some(cache.clone())).unwrap();
         assert_eq!(t.id(), 7);
@@ -158,13 +175,21 @@ mod tests {
     }
 
     fn keys_of(it: TableIter) -> Vec<String> {
-        it.map(|r| String::from_utf8(r.unwrap().0).unwrap()).collect()
+        it.map(|r| String::from_utf8(r.unwrap().0).unwrap())
+            .collect()
     }
 
     #[test]
     fn iter_walks_every_entry_in_order() {
         let path = temp_file("iter-all");
-        build(&path, 200, TableOptions { block_size: 200, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            200,
+            TableOptions {
+                block_size: 200,
+                bloom_bits_per_key: 10,
+            },
+        );
         let t = Table::open(&path).unwrap();
         let keys = keys_of(t.iter(None, None));
         assert_eq!(keys.len(), 200);
@@ -176,20 +201,52 @@ mod tests {
     #[test]
     fn iter_respects_start_inclusive_and_end_exclusive() {
         let path = temp_file("iter-range");
-        build(&path, 200, TableOptions { block_size: 200, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            200,
+            TableOptions {
+                block_size: 200,
+                bloom_bits_per_key: 10,
+            },
+        );
         let t = Table::open(&path).unwrap();
         let keys = keys_of(t.iter(Some(b"key-000050"), Some(b"key-000055")));
-        assert_eq!(keys, ["key-000050", "key-000051", "key-000052", "key-000053", "key-000054"]);
-        assert_eq!(keys_of(t.iter(Some(b"key-000198"), None)), ["key-000198", "key-000199"]);
-        assert_eq!(keys_of(t.iter(None, Some(b"key-000002"))), ["key-000000", "key-000001"]);
+        assert_eq!(
+            keys,
+            [
+                "key-000050",
+                "key-000051",
+                "key-000052",
+                "key-000053",
+                "key-000054"
+            ]
+        );
+        assert_eq!(
+            keys_of(t.iter(Some(b"key-000198"), None)),
+            ["key-000198", "key-000199"]
+        );
+        assert_eq!(
+            keys_of(t.iter(None, Some(b"key-000002"))),
+            ["key-000000", "key-000001"]
+        );
     }
 
     #[test]
     fn iter_handles_bounds_between_and_outside_keys() {
         let path = temp_file("iter-edge");
-        build(&path, 50, TableOptions { block_size: 128, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            50,
+            TableOptions {
+                block_size: 128,
+                bloom_bits_per_key: 10,
+            },
+        );
         let t = Table::open(&path).unwrap();
-        assert_eq!(keys_of(t.iter(Some(b"key-0000105"), Some(b"key-000013"))), ["key-000011", "key-000012"]);
+        assert_eq!(
+            keys_of(t.iter(Some(b"key-0000105"), Some(b"key-000013"))),
+            ["key-000011", "key-000012"]
+        );
         assert!(keys_of(t.iter(Some(b"zzz"), None)).is_empty());
         assert!(keys_of(t.iter(None, Some(b"a"))).is_empty());
         assert!(keys_of(t.iter(Some(b"key-000010"), Some(b"key-000010"))).is_empty());
@@ -209,7 +266,14 @@ mod tests {
     #[test]
     fn iter_surfaces_block_corruption_once_then_stops() {
         let path = temp_file("iter-corrupt");
-        build(&path, 100, TableOptions { block_size: 128, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            100,
+            TableOptions {
+                block_size: 128,
+                bloom_bits_per_key: 10,
+            },
+        );
         let mut bytes = fs::read(&path).unwrap();
         bytes[5] ^= 0xFF;
         fs::write(&path, &bytes).unwrap();
@@ -222,7 +286,14 @@ mod tests {
     #[test]
     fn iter_outlives_deletion_of_the_file() {
         let path = temp_file("iter-unlink");
-        build(&path, 30, TableOptions { block_size: 128, bloom_bits_per_key: 10 });
+        build(
+            &path,
+            30,
+            TableOptions {
+                block_size: 128,
+                bloom_bits_per_key: 10,
+            },
+        );
         let t = Table::open(&path).unwrap();
         let it = t.iter(None, None);
         drop(t);

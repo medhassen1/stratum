@@ -71,9 +71,18 @@ impl TableMeta {
         let smallest = r.bytes()?.to_vec();
         let largest = r.bytes()?.to_vec();
         if smallest > largest {
-            return Err(Error::corruption(format!("table {number} has smallest > largest")));
+            return Err(Error::corruption(format!(
+                "table {number} has smallest > largest"
+            )));
         }
-        Ok(TableMeta { number, level, file_size, num_entries, smallest, largest })
+        Ok(TableMeta {
+            number,
+            level,
+            file_size,
+            num_entries,
+            smallest,
+            largest,
+        })
     }
 
     // @@META_IMPL
@@ -97,7 +106,11 @@ pub struct VersionEdit {
 
 impl Manifest {
     pub fn new() -> Self {
-        Manifest { generation: 0, next_file_number: 1, tables: Vec::new() }
+        Manifest {
+            generation: 0,
+            next_file_number: 1,
+            tables: Vec::new(),
+        }
     }
 
     /// Serialise as `magic version generation next_file count tables... crc`.
@@ -131,7 +144,9 @@ impl Manifest {
         }
         let version = r.u32()?;
         if version != MANIFEST_VERSION {
-            return Err(Error::corruption(format!("unsupported manifest version {version}")));
+            return Err(Error::corruption(format!(
+                "unsupported manifest version {version}"
+            )));
         }
         let generation = r.u64()?;
         let next_file_number = r.u64()?;
@@ -143,7 +158,11 @@ impl Manifest {
         if !r.is_empty() {
             return Err(Error::corruption("trailing bytes in manifest"));
         }
-        let m = Manifest { generation, next_file_number, tables };
+        let m = Manifest {
+            generation,
+            next_file_number,
+            tables,
+        };
         m.validate()?;
         Ok(m)
     }
@@ -154,7 +173,10 @@ impl Manifest {
         let mut seen = std::collections::HashSet::new();
         for t in &self.tables {
             if !seen.insert(t.number) {
-                return Err(Error::corruption(format!("table {} listed twice", t.number)));
+                return Err(Error::corruption(format!(
+                    "table {} listed twice",
+                    t.number
+                )));
             }
             if t.number >= self.next_file_number {
                 return Err(Error::corruption(format!(
@@ -190,7 +212,11 @@ impl Manifest {
     }
 
     pub fn level_bytes(&self, level: u32) -> u64 {
-        self.tables.iter().filter(|t| t.level == level).map(|t| t.file_size).sum()
+        self.tables
+            .iter()
+            .filter(|t| t.level == level)
+            .map(|t| t.file_size)
+            .sum()
     }
 
     pub fn max_level(&self) -> u32 {
@@ -277,12 +303,18 @@ mod tests {
         Manifest {
             generation: 3,
             next_file_number: 10,
-            tables: vec![meta(4, 0, "a", "z"), meta(5, 0, "c", "m"), meta(2, 1, "a", "f"), meta(3, 1, "g", "p")],
+            tables: vec![
+                meta(4, 0, "a", "z"),
+                meta(5, 0, "c", "m"),
+                meta(2, 1, "a", "f"),
+                meta(3, 1, "g", "p"),
+            ],
         }
     }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("stratum-manifest-{}-{}", std::process::id(), name));
+        let dir =
+            std::env::temp_dir().join(format!("stratum-manifest-{}-{}", std::process::id(), name));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -348,7 +380,10 @@ mod tests {
     #[test]
     fn apply_adds_removes_and_advances_the_file_counter() {
         let mut m = sample();
-        let edit = VersionEdit { added: vec![meta(12, 2, "a", "z")], removed: vec![4, 5] };
+        let edit = VersionEdit {
+            added: vec![meta(12, 2, "a", "z")],
+            removed: vec![4, 5],
+        };
         m.apply(&edit).unwrap();
         let numbers: Vec<u64> = m.tables.iter().map(|t| t.number).collect();
         assert_eq!(numbers, vec![2, 3, 12]);
@@ -359,8 +394,18 @@ mod tests {
     fn failed_apply_leaves_the_manifest_untouched() {
         let mut m = sample();
         let before = m.clone();
-        assert!(m.apply(&VersionEdit { added: vec![], removed: vec![99] }).is_err());
-        assert!(m.apply(&VersionEdit { added: vec![meta(6, 1, "b", "c")], removed: vec![] }).is_err());
+        assert!(m
+            .apply(&VersionEdit {
+                added: vec![],
+                removed: vec![99]
+            })
+            .is_err());
+        assert!(m
+            .apply(&VersionEdit {
+                added: vec![meta(6, 1, "b", "c")],
+                removed: vec![]
+            })
+            .is_err());
         assert_eq!(m, before);
     }
 
@@ -379,7 +424,10 @@ mod tests {
         m.save(&dir).unwrap();
         assert_eq!(m.generation, 4);
         assert_eq!(Manifest::load(&dir).unwrap(), Some(m.clone()));
-        assert!(!dir.join(MANIFEST_TMP_NAME).exists(), "temporary file must be renamed away");
+        assert!(
+            !dir.join(MANIFEST_TMP_NAME).exists(),
+            "temporary file must be renamed away"
+        );
         m.save(&dir).unwrap();
         assert_eq!(Manifest::load(&dir).unwrap().unwrap().generation, 5);
     }
