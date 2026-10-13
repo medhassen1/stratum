@@ -181,6 +181,52 @@ impl<K: Clone + Eq + Hash, V> LruCache<K, V> {
         self.evict_to_fit()
     }
 
+    /// Remove `key`, returning its value if it was present.
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        let idx = *self.map.get(key)?;
+        self.detach(idx);
+        Some(self.free_node(idx).value)
+    }
+
+    /// Keep only entries for which `keep` returns true; returns how many were dropped.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) -> usize {
+        let doomed: Vec<K> = self
+            .map
+            .iter()
+            .filter(|(_, &idx)| {
+                let n = self.node(idx);
+                !keep(&n.key, &n.value)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let count = doomed.len();
+        for k in doomed {
+            self.remove(&k);
+        }
+        count
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.nodes.clear();
+        self.free.clear();
+        self.head = NIL;
+        self.tail = NIL;
+        self.used = 0;
+    }
+
+    /// Keys from most to least recently used.
+    pub fn keys_by_recency(&self) -> Vec<K> {
+        let mut out = Vec::with_capacity(self.map.len());
+        let mut at = self.head;
+        while at != NIL {
+            let n = self.node(at);
+            out.push(n.key.clone());
+            at = n.next;
+        }
+        out
+    }
+
     // @@LRU_IMPL
 }
 
