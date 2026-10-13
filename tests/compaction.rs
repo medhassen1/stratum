@@ -150,3 +150,25 @@ fn oversized_levels_push_tables_down() {
         );
     }
 }
+
+#[test]
+fn compacted_state_survives_reopen() {
+    let dir = temp_dir("compact-reopen");
+    let before;
+    {
+        let mut db = Db::open(&dir, opts().l0_compaction_trigger(3)).unwrap();
+        load(&mut db, 0..500, "a");
+        for i in (0..500).step_by(5) {
+            db.delete(format!("key-{i:04}").as_bytes()).unwrap();
+        }
+        db.compact_all().unwrap();
+        before = db.dump().unwrap();
+        db.close().unwrap();
+    }
+    let mut db = Db::open(&dir, opts()).unwrap();
+    assert_eq!(db.dump().unwrap(), before);
+    assert_eq!(before.len(), 400);
+    let s = db.stats();
+    assert_eq!(s.orphans_removed, 0);
+    assert!(!s.migrated_manifest);
+}
