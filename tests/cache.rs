@@ -69,3 +69,23 @@ fn the_cache_respects_its_byte_budget() {
     assert!(s.used_bytes <= 600, "{s:?}");
     assert!(s.entries >= 1);
 }
+
+#[test]
+fn scans_share_the_cache_with_point_reads() {
+    let dir = temp_dir("cache-scan");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    fill(&mut db, 200);
+    db.clear_cache();
+    assert_eq!(db.scan(None, None).unwrap().count(), 200);
+    let after_scan = db.cache_stats();
+    assert!(after_scan.entries > 0);
+    let misses = after_scan.misses;
+    for i in (0..200).step_by(13) {
+        db.get(format!("key-{i:04}").as_bytes()).unwrap();
+    }
+    assert_eq!(
+        db.cache_stats().misses,
+        misses,
+        "blocks loaded by the scan should satisfy point reads"
+    );
+}
