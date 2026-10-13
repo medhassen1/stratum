@@ -938,3 +938,121 @@ fn load_version(
     sort_live(&mut tables);
     Ok((manifest, tables))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("stratum-db-{}-{}", std::process::id(), name));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn manual() -> Options {
+        Options::new().l0_compaction_trigger(2)
+    }
+
+    fn fill(db: &mut Db, round: u8) {
+        for i in 0..30u8 {
+            db.put(&[b'k', i], &[round]).unwrap();
+        }
+        db.flush().unwrap();
+    }
+
+    #[test]
+    fn plan_is_none_below_the_trigger() {
+        let mut db = Db::open(temp_dir("plan-none"), manual()).unwrap();
+        fill(&mut db, 0);
+        assert!(db.plan_compaction().unwrap().is_none());
+    }
+
+    #[test]
+    fn phases_produce_the_same_result_as_a_synchronous_compaction() {
+        let mut db = Db::open(temp_dir("phases"), Options::new().l0_compaction_trigger(0)).unwrap();
+        fill(&mut db, 0);
+        fill(&mut db, 1);
+        db.options.l0_compaction_trigger = 2;
+        let job = db
+            .plan_compaction()
+            .unwrap()
+            .expect("two L0 tables trigger a job");
+        let output = job.run().unwrap();
+        let report = db.install_compaction(&job, output).unwrap();
+        assert_eq!(
+            (report.tables_in, report.input_level, report.output_level),
+            (2, 0, 1)
+        );
+        assert_eq!(report.entries_in, 60);
+        assert_eq!(report.entries_out, 30);
+        assert_eq!(db.stats().tables_per_level, vec![0, 1]);
+        for i in 0..30u8 {
+            assert_eq!(db.get(&[b'k', i]).unwrap(), Some(vec![1u8]));
+        }
+    }
+
+    #[test]
+    fn a_flush_between_planning_and_installing_survives() {
+        let mut db = Db::open(
+            temp_dir("interleave"),
+            Options::new().l0_compaction_trigger(0),
+        )
+        .unwrap();
+        fill(&mut db, 0);
+        fill(&mut db, 1);
+        db.options.l0_compaction_trigger = 2;
+        let job = db.plan_compaction().unwrap().unwrap();
+        let output = job.run().unwrap();
+
+        // New data lands after the plan was made but before it is installed.
+        for i in 0..30u8 {
+            db.put(&[b'k', i], &[9u8]).unwrap();
+        }
+        db.options.l0_compaction_trigger = 0;
+        db.flush().unwrap();
+        db.install_compaction(&job, output).unwrap();
+
+        assert_eq!(db.stats().tables_per_level, vec![1, 1]);
+        for i in 0..30u8 {
+            assert_eq!(
+                db.get(&[b'k', i]).unwrap(),
+                Some(vec![9u8]),
+                "newer L0 must still win"
+            );
+        }
+    }
+
+    #[test]
+    fn file_numbers_are_never_reused() {
+        let mut db =
+            Db::open(temp_dir("numbers"), Options::new().l0_compaction_trigger(0)).unwrap();
+        let a = db.alloc_file_number();
+        fill(&mut db, 0);
+        let b = db.alloc_file_number();
+        assert!(b > a + 1, "the flush consumed a number between {a} and {b}");
+        let numbers: Vec<u64> = db.tables().iter().map(|t| t.number).collect();
+        assert!(numbers.iter().all(|n| *n != a && *n != b));
+    }
+
+    #[test]
+    fn lookup_prefers_the_memtable_then_newer_tables() {
+        let mut db = Db::open(temp_dir("lookup"), Options::new().l0_compaction_trigger(0)).unwrap();
+        db.put(b"k", b"old").unwrap();
+        db.flush().unwrap();
+        db.put(b"k", b"newer").unwrap();
+        db.flush().unwrap();
+        assert_eq!(
+            lookup(&MemTable::new(), &db.tables, b"k").unwrap(),
+            Some(b"newer".to_vec())
+        );
+        let mut mem = MemTable::new();
+        mem.delete(b"k");
+        assert_eq!(lookup(&mem, &db.tables, b"k").unwrap(), None);
+        mem.put(b"k", b"mem");
+        assert_eq!(
+            lookup(&mem, &db.tables, b"k").unwrap(),
+            Some(b"mem".to_vec())
+        );
+    }
+}
