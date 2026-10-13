@@ -49,7 +49,7 @@ fn survives_reopen_via_wal() {
         db.delete(b"a").unwrap();
         db.close().unwrap();
     }
-    let mut db = Db::open(&dir, Options::default()).unwrap();
+    let db = Db::open(&dir, Options::default()).unwrap();
     let s = db.stats();
     assert_eq!(s.recovered_records, 3);
     assert_eq!(s.num_tables, 0);
@@ -179,7 +179,7 @@ fn recovers_from_torn_wal_tail() {
     // Appending after truncation must produce a log that replays cleanly.
     db.put(b"after", b"ok").unwrap();
     db.close().unwrap();
-    let mut db = Db::open(&dir, Options::default()).unwrap();
+    let db = Db::open(&dir, Options::default()).unwrap();
     assert!(!db.stats().recovered_truncated);
     assert_eq!(db.stats().recovered_records, 2);
     assert_eq!(db.get(b"after").unwrap(), Some(b"ok".to_vec()));
@@ -273,7 +273,7 @@ fn write_batch_survives_reopen() {
         db.write(&batch).unwrap();
         db.close().unwrap();
     }
-    let mut db = Db::open(&dir, Options::default()).unwrap();
+    let db = Db::open(&dir, Options::default()).unwrap();
     assert_eq!(db.stats().recovered_records, 20);
     assert_eq!(db.get(&[7]).unwrap(), Some(vec![7, 7]));
 }
@@ -366,7 +366,11 @@ fn sequence_counts_every_mutation() {
     assert_eq!(db.sequence(), 5);
     db.get(b"a").unwrap();
     db.flush().unwrap();
-    assert_eq!(db.sequence(), 5, "reads and flushes do not advance the clock");
+    assert_eq!(
+        db.sequence(),
+        5,
+        "reads and flushes do not advance the clock"
+    );
     assert_eq!(db.stats().sequence, 5);
 }
 

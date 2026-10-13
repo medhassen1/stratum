@@ -16,7 +16,7 @@ fn main() -> stratum::Result<()> {
         db.close()?;
     }
 
-    let mut db = Db::open(&dir, Options::default())?;
+    let db = Db::open(&dir, Options::default())?;
     println!("engine   = {:?}", db.get(b"engine")?.map(String::from_utf8));
     println!("language = {:?}", db.get(b"language")?);
     println!(

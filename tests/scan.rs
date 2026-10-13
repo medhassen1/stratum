@@ -57,7 +57,7 @@ fn scan_respects_half_open_bounds() {
 #[test]
 fn scan_rejects_inverted_ranges() {
     let dir = temp_dir("scan-inverted");
-    let mut db = Db::open(&dir, Options::default()).unwrap();
+    let db = Db::open(&dir, Options::default()).unwrap();
     assert!(db.scan(Some(b"b"), Some(b"a")).is_err());
 }
 

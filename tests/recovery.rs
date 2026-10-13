@@ -46,7 +46,7 @@ fn a_database_without_a_manifest_is_migrated() {
     let expected = populate(&dir);
     fs::remove_file(dir.join("MANIFEST")).unwrap();
 
-    let mut db = Db::open(&dir, opts()).unwrap();
+    let db = Db::open(&dir, opts()).unwrap();
     let s = db.stats();
     assert!(s.migrated_manifest);
     assert_eq!(s.tables_per_level, vec![s.num_tables]);
@@ -71,7 +71,7 @@ fn leftover_temporary_files_are_removed() {
     fs::write(dir.join("MANIFEST.tmp"), b"half a manifest").unwrap();
     fs::write(dir.join("000099.sst.tmp"), b"half a table").unwrap();
 
-    let mut db = Db::open(&dir, opts()).unwrap();
+    let db = Db::open(&dir, opts()).unwrap();
     assert_eq!(db.stats().temp_files_removed, 2);
     assert_eq!(db.dump().unwrap(), expected);
     assert!(names(&dir, ".tmp").is_empty());
@@ -146,7 +146,7 @@ fn a_crash_between_manifest_update_and_wal_reset_replays_harmlessly() {
 
     // The table and manifest are durable, but the WAL still holds the same records.
     fs::write(dir.join("wal.log"), wal_before_flush).unwrap();
-    let mut db = Db::open(&dir, opts()).unwrap();
+    let db = Db::open(&dir, opts()).unwrap();
     assert_eq!(db.stats().recovered_records, 3);
     assert_eq!(db.dump().unwrap(), expected);
     assert_eq!(db.get(b"k5").unwrap(), Some(b"newer".to_vec()));
@@ -178,7 +178,7 @@ fn old_inputs_left_behind_by_a_finished_compaction_are_cleaned_up() {
             fs::copy(backup.join(name), target).unwrap();
         }
     }
-    let mut db = Db::open(&dir, opts()).unwrap();
+    let db = Db::open(&dir, opts()).unwrap();
     assert_eq!(db.stats().orphans_removed, inputs.len());
     assert_eq!(db.dump().unwrap(), expected);
     assert_eq!(names(&dir, ".sst").len(), db.stats().num_tables);
@@ -193,7 +193,7 @@ fn outputs_of_an_unfinished_compaction_are_discarded() {
     for n in 700..704 {
         fs::copy(dir.join(&live[0]), dir.join(format!("{n:06}.sst"))).unwrap();
     }
-    let mut db = Db::open(&dir, opts()).unwrap();
+    let db = Db::open(&dir, opts()).unwrap();
     assert_eq!(db.stats().orphans_removed, 4);
     assert_eq!(db.dump().unwrap(), expected);
 }

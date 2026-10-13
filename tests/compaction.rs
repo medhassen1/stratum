@@ -165,7 +165,7 @@ fn compacted_state_survives_reopen() {
         before = db.dump().unwrap();
         db.close().unwrap();
     }
-    let mut db = Db::open(&dir, opts()).unwrap();
+    let db = Db::open(&dir, opts()).unwrap();
     assert_eq!(db.dump().unwrap(), before);
     assert_eq!(before.len(), 400);
     let s = db.stats();
