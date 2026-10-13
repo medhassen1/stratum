@@ -54,6 +54,11 @@ impl Index {
         self.handles.get(idx)
     }
 
+    /// Index of the first block whose last key is `>= key`; equals `len()` when none is.
+    pub fn position(&self, key: &[u8]) -> usize {
+        self.handles.partition_point(|h| h.last_key.as_slice() < key)
+    }
+
     /// Smallest key stored anywhere in the table, if known via a caller-supplied first key.
     pub fn last_key(&self) -> Option<&[u8]> {
         self.handles.last().map(|h| h.last_key.as_slice())
@@ -128,6 +133,16 @@ mod tests {
         assert_eq!(idx.find(b"k").unwrap().last_key, b"k");
         assert!(idx.find(b"z").is_none());
         assert!(Index::new().find(b"a").is_none());
+    }
+
+    #[test]
+    fn position_matches_find() {
+        let idx = sample();
+        assert_eq!(idx.position(b"a"), 0);
+        assert_eq!(idx.position(b"c"), 0);
+        assert_eq!(idx.position(b"d"), 1);
+        assert_eq!(idx.position(b"k"), 2);
+        assert_eq!(idx.position(b"z"), 3);
     }
 
     #[test]
