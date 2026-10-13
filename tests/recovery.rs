@@ -50,3 +50,16 @@ fn a_database_without_a_manifest_is_migrated() {
     let db = Db::open(&dir, opts()).unwrap();
     assert!(!db.stats().migrated_manifest, "second open reads the saved manifest");
 }
+
+#[test]
+fn leftover_temporary_files_are_removed() {
+    let dir = temp_dir("rec-tmp");
+    let expected = populate(&dir);
+    fs::write(dir.join("MANIFEST.tmp"), b"half a manifest").unwrap();
+    fs::write(dir.join("000099.sst.tmp"), b"half a table").unwrap();
+
+    let mut db = Db::open(&dir, opts()).unwrap();
+    assert_eq!(db.stats().temp_files_removed, 2);
+    assert_eq!(db.dump().unwrap(), expected);
+    assert!(names(&dir, ".tmp").is_empty());
+}
