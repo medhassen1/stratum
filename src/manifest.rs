@@ -100,6 +100,54 @@ impl Manifest {
         Manifest { generation: 0, next_file_number: 1, tables: Vec::new() }
     }
 
+    /// Serialise as `magic version generation next_file count tables... crc`.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_u32(&mut out, MANIFEST_MAGIC);
+        put_u32(&mut out, MANIFEST_VERSION);
+        put_u64(&mut out, self.generation);
+        put_u64(&mut out, self.next_file_number);
+        put_varint(&mut out, self.tables.len() as u64);
+        for t in &self.tables {
+            t.encode(&mut out);
+        }
+        let crc = masked_crc32c(&out);
+        put_u32(&mut out, crc);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Manifest> {
+        if bytes.len() < 4 {
+            return Err(Error::corruption("manifest too short"));
+        }
+        let (body, trailer) = bytes.split_at(bytes.len() - 4);
+        let stored = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+        if unmask(stored) != unmask(masked_crc32c(body)) {
+            return Err(Error::corruption("manifest checksum mismatch"));
+        }
+        let mut r = Reader::new(body);
+        if r.u32()? != MANIFEST_MAGIC {
+            return Err(Error::corruption("bad manifest magic"));
+        }
+        let version = r.u32()?;
+        if version != MANIFEST_VERSION {
+            return Err(Error::corruption(format!("unsupported manifest version {version}")));
+        }
+        let generation = r.u64()?;
+        let next_file_number = r.u64()?;
+        let count = r.varint()? as usize;
+        let mut tables = Vec::with_capacity(count.min(1 << 16));
+        for _ in 0..count {
+            tables.push(TableMeta::decode(&mut r)?);
+        }
+        if !r.is_empty() {
+            return Err(Error::corruption("trailing bytes in manifest"));
+        }
+        let m = Manifest { generation, next_file_number, tables };
+        m.validate()?;
+        Ok(m)
+    }
+
     // @@MANIFEST_IMPL
 }
 
