@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use stratum::{Db, Error, Options, SyncMode};
 
-const USAGE: &str = "usage: stratum --path <dir> [--sync] [--memtable-bytes <n>] <command> [args]
+const USAGE: &str = "usage: stratum --path <dir> [--sync] [--memtable-bytes <n>] [--cache-bytes <n>] [--no-compaction] <command> [args]
 
 commands:
   put <key> <value>    store a value
@@ -27,6 +27,8 @@ commands:
   stats                print counters and sizes
   flush                write the memtable to an SSTable
   tables               list SSTables with sizes and entry counts
+  compact [--full]     run pending compactions, or merge everything with --full
+  manifest             show the live table set: level, key range, size
   scan                 print key=value pairs in a range
                        [--from K] [--to K] [--prefix P] [--limit N] [--keys-only] [--reverse]
   import [file]        read key=value lines from a file or stdin
@@ -63,6 +65,8 @@ enum Command {
     Flush,
     Tables,
     Scan(ScanArgs),
+    Compact { full: bool },
+    Manifest,
     Import { file: Option<String> },
     Export { file: Option<String> },
     Help,
@@ -74,6 +78,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let mut options = Options::default();
     let mut positional: Vec<&str> = Vec::new();
     let mut scan = ScanArgs::default();
+    let mut full = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -105,6 +110,14 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 i += 1;
                 let raw = args.get(i).ok_or("--limit needs a value")?;
                 scan.limit = Some(raw.parse().map_err(|_| format!("bad number: {raw}"))?);
+            }
+            "--full" => full = true,
+            "--no-compaction" => options = options.l0_compaction_trigger(0),
+            "--cache-bytes" => {
+                i += 1;
+                let raw = args.get(i).ok_or("--cache-bytes needs a value")?;
+                let n: usize = raw.parse().map_err(|_| format!("bad number: {raw}"))?;
+                options = options.block_cache_bytes(n);
             }
             "--keys-only" => scan.keys_only = true,
             "--reverse" => scan.reverse = true,
@@ -145,6 +158,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         ["flush"] => Command::Flush,
         ["tables"] => Command::Tables,
         ["scan"] => Command::Scan(scan),
+        ["compact"] => Command::Compact { full },
+        ["manifest"] => Command::Manifest,
         ["import"] => Command::Import { file: None },
         ["import", file] => Command::Import {
             file: Some(file.to_string()),
@@ -231,6 +246,49 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
                         "{}={}",
                         String::from_utf8_lossy(&k),
                         String::from_utf8_lossy(&v)
+                    )?;
+                }
+            }
+        }
+        Command::Compact { full } => {
+            if full {
+                match db.compact_all()? {
+                    Some(r) => writeln!(
+                        out,
+                        "merged {} tables ({} bytes) into {} tables ({} bytes) at level {}; dropped {} entries",
+                        r.tables_in,
+                        r.bytes_in,
+                        r.tables_out,
+                        r.bytes_out,
+                        r.output_level,
+                        r.entries_in - r.entries_out
+                    )?,
+                    None => writeln!(out, "nothing to compact")?,
+                }
+            } else {
+                writeln!(out, "ran {} compactions", db.compact()?)?;
+            }
+        }
+        Command::Manifest => {
+            let m = db.manifest();
+            writeln!(out, "generation: {}", m.generation)?;
+            writeln!(out, "next file:  {}", m.next_file_number)?;
+            writeln!(
+                out,
+                "{:<6} {:<8} {:>9} {:>8}  range",
+                "level", "table", "bytes", "entries"
+            )?;
+            for level in 0..=m.max_level() {
+                for t in m.level_tables(level) {
+                    writeln!(
+                        out,
+                        "{:<6} {:06}   {:>9} {:>8}  [{} .. {}]",
+                        level,
+                        t.number,
+                        t.file_size,
+                        t.num_entries,
+                        String::from_utf8_lossy(&t.smallest),
+                        String::from_utf8_lossy(&t.largest)
                     )?;
                 }
             }
@@ -421,6 +479,26 @@ mod tests {
         );
         assert!(parse_args(&args("-p d scan --limit x")).is_err());
         assert!(parse_args(&args("-p d scan --from")).is_err());
+    }
+
+    #[test]
+    fn parses_compact_manifest_and_cache_flags() {
+        assert_eq!(
+            parse_args(&args("-p d compact")).unwrap().command,
+            Command::Compact { full: false }
+        );
+        assert_eq!(
+            parse_args(&args("-p d compact --full")).unwrap().command,
+            Command::Compact { full: true }
+        );
+        assert_eq!(
+            parse_args(&args("-p d manifest")).unwrap().command,
+            Command::Manifest
+        );
+        let cli = parse_args(&args("-p d --no-compaction --cache-bytes 4096 stats")).unwrap();
+        assert_eq!(cli.options.l0_compaction_trigger, 0);
+        assert_eq!(cli.options.block_cache_bytes, 4096);
+        assert!(parse_args(&args("-p d --cache-bytes lots stats")).is_err());
     }
 
     #[test]
