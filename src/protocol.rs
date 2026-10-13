@@ -224,6 +224,142 @@ fn parse_value<R: BufRead>(r: &mut R, line: &[u8], depth: usize) -> Result<Value
     }
 }
 
+/// Append `args` to `out` as a command: an array of bulk strings.
+pub fn encode_command(args: &[&[u8]], out: &mut Vec<u8>) {
+    out.push(b'*');
+    push_line(out, args.len().to_string().as_bytes());
+    for arg in args {
+        out.push(b'$');
+        push_line(out, arg.len().to_string().as_bytes());
+        out.extend_from_slice(arg);
+        out.extend_from_slice(b"\r\n");
+    }
+}
+
+/// Split an inline command line into words. Words are separated by spaces or
+/// tabs; `"double"` quotes allow `\n \r \t \\ \"` and `\xNN` escapes, and
+/// `'single'` quotes take everything literally.
+pub fn split_inline(line: &[u8]) -> Result<Vec<Vec<u8>>> {
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < line.len() {
+        while i < line.len() && (line[i] == b' ' || line[i] == b'\t') {
+            i += 1;
+        }
+        if i >= line.len() {
+            break;
+        }
+        let mut word = Vec::new();
+        match line[i] {
+            b'"' => {
+                i += 1;
+                loop {
+                    let Some(&b) = line.get(i) else {
+                        return Err(Error::protocol("unbalanced double quotes"));
+                    };
+                    i += 1;
+                    match b {
+                        b'"' => break,
+                        b'\\' => {
+                            let Some(&e) = line.get(i) else {
+                                return Err(Error::protocol("unbalanced double quotes"));
+                            };
+                            i += 1;
+                            match e {
+                                b'n' => word.push(b'\n'),
+                                b'r' => word.push(b'\r'),
+                                b't' => word.push(b'\t'),
+                                b'\\' => word.push(b'\\'),
+                                b'"' => word.push(b'"'),
+                                b'x' => {
+                                    let hex = line.get(i..i + 2).ok_or_else(|| {
+                                        Error::protocol("\\x needs two hex digits")
+                                    })?;
+                                    let byte = std::str::from_utf8(hex)
+                                        .ok()
+                                        .and_then(|h| u8::from_str_radix(h, 16).ok())
+                                        .ok_or_else(|| {
+                                            Error::protocol("\\x needs two hex digits")
+                                        })?;
+                                    word.push(byte);
+                                    i += 2;
+                                }
+                                other => word.extend_from_slice(&[b'\\', other]),
+                            }
+                        }
+                        other => word.push(other),
+                    }
+                }
+            }
+            b'\'' => {
+                i += 1;
+                loop {
+                    let Some(&b) = line.get(i) else {
+                        return Err(Error::protocol("unbalanced single quotes"));
+                    };
+                    i += 1;
+                    if b == b'\'' {
+                        break;
+                    }
+                    word.push(b);
+                }
+            }
+            _ => {
+                while i < line.len() && line[i] != b' ' && line[i] != b'\t' {
+                    word.push(line[i]);
+                    i += 1;
+                }
+            }
+        }
+        // A closing quote must end the word.
+        if i < line.len() && line[i] != b' ' && line[i] != b'\t' {
+            return Err(Error::protocol("closing quote must be followed by a space"));
+        }
+        words.push(word);
+        if words.len() > MAX_ARRAY {
+            return Err(Error::protocol("too many arguments"));
+        }
+    }
+    Ok(words)
+}
+
+/// Read one command as a server does. `Ok(None)` is a clean end of stream.
+/// An empty vector means a blank line, which callers should ignore.
+///
+/// A leading `*` starts a bulk-string array; anything else is an inline line.
+pub fn read_command<R: BufRead>(r: &mut R) -> Result<Option<Vec<Vec<u8>>>> {
+    let first = {
+        let buf = r.fill_buf()?;
+        match buf.first() {
+            None => return Ok(None),
+            Some(&b) => b,
+        }
+    };
+    let Some(line) = read_line(r)? else {
+        return Ok(None);
+    };
+    if first != b'*' {
+        return split_inline(&line).map(Some);
+    }
+    let n = parse_int(&line[1..], "argument count")?;
+    if n < 0 || n as u64 > MAX_ARRAY as u64 {
+        return Err(Error::protocol("argument count out of range"));
+    }
+    let mut args = Vec::with_capacity((n as usize).min(64));
+    for _ in 0..n {
+        let header =
+            read_line(r)?.ok_or_else(|| Error::protocol("stream ended inside a command"))?;
+        if header.first() != Some(&b'$') {
+            return Err(Error::protocol("command arguments must be bulk strings"));
+        }
+        match bulk_len(&header[1..])? {
+            None => return Err(Error::protocol("null argument in command")),
+            Some(len) => args.push(read_bulk_body(r, len)?),
+        }
+    }
+    Ok(Some(args))
+}
+
 /// Simple strings and errors are single lines, so line breaks cannot appear in them.
 fn push_line(out: &mut Vec<u8>, text: &[u8]) {
     out.extend(
