@@ -35,7 +35,7 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MemTable {
     map: BTreeMap<Vec<u8>, Entry>,
     /// Approximate bytes of keys and values held.
