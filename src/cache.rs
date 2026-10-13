@@ -428,5 +428,53 @@ mod tests {
         assert!(c.nodes.len() <= 3, "slab grew to {}", c.nodes.len());
     }
 
+    fn block(n: u8) -> Arc<Block> {
+        use crate::memtable::Entry;
+        use crate::sstable::block::BlockBuilder;
+        let mut b = BlockBuilder::new();
+        b.add(&[n], &Entry::Value(vec![n; 10]));
+        Arc::new(Block::parse(b.finish()).unwrap())
+    }
+
+    #[test]
+    fn block_cache_counts_hits_and_misses() {
+        let c = BlockCache::new(1000);
+        assert!(c.get(1, 0).is_none());
+        c.insert(1, 0, block(1));
+        assert!(c.get(1, 0).is_some());
+        assert!(c.get(1, 0).is_some());
+        assert!(c.get(2, 0).is_none());
+        let s = c.stats();
+        assert_eq!((s.hits, s.misses, s.entries), (2, 2, 1));
+        assert!((s.hit_rate() - 0.5).abs() < 1e-9);
+        assert!(s.used_bytes > 0 && s.capacity_bytes == 1000);
+        assert_eq!(CacheStats::default().hit_rate(), 0.0);
+    }
+
+    #[test]
+    fn block_cache_is_shared_between_clones_and_evicts_tables() {
+        let a = BlockCache::new(1000);
+        let b = a.clone();
+        a.insert(1, 0, block(1));
+        a.insert(1, 64, block(2));
+        b.insert(2, 0, block(3));
+        assert_eq!(b.stats().entries, 3);
+        assert_eq!(a.evict_table(1), 2);
+        assert!(b.get(1, 0).is_none() && b.get(2, 0).is_some());
+        b.clear();
+        assert_eq!(a.stats().entries, 0);
+    }
+
+    #[test]
+    fn block_cache_respects_its_byte_budget() {
+        let size = block(1).size();
+        let c = BlockCache::new(size * 2);
+        for i in 0..5u8 {
+            c.insert(1, i as u64, block(i));
+        }
+        assert_eq!(c.stats().entries, 2);
+        assert!(c.get(1, 4).is_some() && c.get(1, 0).is_none());
+    }
+
     // @@CACHE_TESTS
 }
