@@ -30,14 +30,22 @@ batch.put(b"a", b"1").put(b"b", b"2").delete(b"greeting");
 db.write(&batch)?;          // all or nothing with respect to crashes
 
 db.flush()?;                // write the memtable to an SSTable
-for (key, value) in db.dump()? {
+
+// Range scans: start inclusive, end exclusive, newest version of each key.
+for row in db.scan(Some(b"a"), Some(b"m"))?.limit(10) {
+    let (key, value) = row?;
     println!("{:?} = {:?}", key, value);
 }
+let users = db.scan_prefix(b"user:")?.count();
+
+db.compact_all()?;          // merge every table into the bottom level
+println!("{}", db.stats()); // includes compaction and cache counters
 ```
 
 `Options` controls the memtable size that triggers a flush, WAL sync
-behaviour (`SyncMode::None` or `SyncMode::Always`), block size and bloom
-filter density.
+behaviour (`SyncMode::None` or `SyncMode::Always`), block size, bloom filter
+density, the block cache size, the level 0 compaction trigger, per-level size
+budgets and the number of levels.
 
 ## Command line
 
@@ -50,33 +58,42 @@ stratum --path ./data delete greeting
 stratum --path ./data import pairs.txt     # key=value per line
 stratum --path ./data export backup.txt
 stratum --path ./data dump
+stratum --path ./data scan --from user:100 --to user:200 --limit 20
+stratum --path ./data scan --prefix user: --keys-only --reverse
 stratum --path ./data flush
+stratum --path ./data compact            # run pending compactions
+stratum --path ./data compact --full     # merge everything, drop tombstones
 stratum --path ./data tables
+stratum --path ./data manifest
 stratum --path ./data stats
 ```
 
-Add `--sync` to fsync after every write and `--memtable-bytes N` to change
-the flush threshold.
+Add `--sync` to fsync after every write, `--memtable-bytes N` to change the
+flush threshold, `--cache-bytes N` to size the block cache and
+`--no-compaction` to stop flushes from compacting automatically.
 
 ## How it works
 
 ```
- put/delete ──► wal.log ──► memtable ──(flush)──► 000003.sst
-                                                  000002.sst
- get ─────────► memtable ─► newest sst ─► ... ─► 000001.sst
+ put/delete ──► wal.log ──► memtable ──(flush)──► level 0 ──► level 1 ──► ... ──► level 3
+ get ─────────► memtable ─► L0 newest first ─► one table per deeper level
+ scan ────────► merge of memtable snapshot + every overlapping table (newest wins)
 ```
 
 1. A write is appended to `wal.log` with a CRC-32C, then applied to the
    in-memory sorted table. Deletes become tombstones.
-2. When the memtable exceeds its budget it is written as an SSTable: sorted
-   data blocks, a bloom filter, an index of block last-keys and a footer.
-   Once the file is synced the log is reset.
-3. A read checks the memtable, then each SSTable from newest to oldest. The
-   bloom filter skips tables that cannot hold the key; the index selects the
-   single block to read.
-4. On open, SSTables are discovered by file number and the log is replayed.
-
-Compaction, range scans and a manifest are on the roadmap.
+2. When the memtable exceeds its budget it is written as a level 0 SSTable and
+   recorded in the atomically replaced `MANIFEST`; then the log is reset.
+3. When level 0 has enough tables, they are merged with the overlapping tables
+   of level 1. Deeper levels are pushed down when they outgrow their budget.
+   Shadowed versions disappear, and tombstones disappear once nothing deeper
+   could hold an older version.
+4. A read checks the memtable, level 0 newest first, then at most one table
+   per deeper level, with bloom filters, the block index and a shared LRU
+   block cache keeping the work to about one block read.
+5. On open, the manifest says which tables are live; leftover temporary files
+   and unreferenced tables from interrupted operations are deleted, then the
+   log is replayed.
 
 ## Layout
 
@@ -87,7 +104,11 @@ src/
   wal/          write-ahead log writer, reader and record format
   memtable.rs   in-memory sorted table with tombstones
   bloom.rs      bloom filter for SSTable lookups
-  sstable/      block, index, footer, builder and reader
+  sstable/      block, index, footer, builder, reader and range iterator
+  manifest.rs   the atomically replaced list of live tables
+  compaction.rs which tables to merge next
+  iter.rs       merge iterator and the tombstone-hiding Scan
+  cache.rs      byte-budgeted LRU and the shared block cache
   batch.rs      atomic write batches
   lock.rs       directory lock
   db.rs         the public `Db` type tying everything together
