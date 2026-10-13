@@ -147,7 +147,10 @@ fn snapshots_record_the_sequence_they_were_taken_at() {
     db.put(b"b", b"2").unwrap();
     db.delete(b"a").unwrap();
     let three = db.snapshot();
-    assert_eq!((empty.sequence(), one.sequence(), three.sequence()), (0, 1, 3));
+    assert_eq!(
+        (empty.sequence(), one.sequence(), three.sequence()),
+        (0, 1, 3)
+    );
     assert!(empty.dump().unwrap().is_empty());
     assert_eq!(one.dump().unwrap().len(), 1);
     assert_eq!(three.dump().unwrap(), vec![(b"b".to_vec(), b"2".to_vec())]);
@@ -156,7 +159,11 @@ fn snapshots_record_the_sequence_they_were_taken_at() {
 #[test]
 fn many_snapshots_stay_independent() {
     let dir = temp_dir("snap-many");
-    let mut db = Db::open(&dir, Options::new().memtable_bytes(1024).l0_compaction_trigger(3)).unwrap();
+    let mut db = Db::open(
+        &dir,
+        Options::new().memtable_bytes(1024).l0_compaction_trigger(3),
+    )
+    .unwrap();
     let mut snaps = Vec::new();
     for round in 0..12u32 {
         for i in 0..30u32 {
@@ -169,7 +176,10 @@ fn many_snapshots_stay_independent() {
     for (round, snap) in &snaps {
         for i in 0..30u32 {
             let key = format!("key{i:03}");
-            assert_eq!(snap.get(key.as_bytes()).unwrap(), Some(round.to_be_bytes().to_vec()));
+            assert_eq!(
+                snap.get(key.as_bytes()).unwrap(),
+                Some(round.to_be_bytes().to_vec())
+            );
         }
     }
 }
