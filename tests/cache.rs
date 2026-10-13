@@ -89,3 +89,25 @@ fn scans_share_the_cache_with_point_reads() {
         "blocks loaded by the scan should satisfy point reads"
     );
 }
+
+#[test]
+fn compaction_evicts_blocks_of_deleted_tables() {
+    let dir = temp_dir("cache-evict");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    fill(&mut db, 300);
+    for i in (0..300).step_by(7) {
+        db.get(format!("key-{i:04}").as_bytes()).unwrap();
+    }
+    assert!(db.cache_stats().entries > 0);
+    db.compact_all().unwrap();
+    assert_eq!(
+        db.cache_stats().entries,
+        0,
+        "stale blocks of removed tables must go"
+    );
+    assert_eq!(
+        db.get(b"key-0014").unwrap(),
+        Some(b"cache-me-please".to_vec())
+    );
+    assert!(db.cache_stats().entries > 0);
+}
