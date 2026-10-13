@@ -7,6 +7,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use crate::batch::WriteBatch;
 use crate::cache::{BlockCache, CacheStats};
@@ -121,10 +123,10 @@ pub struct CompactionReport {
 }
 
 /// A table that is part of the current version, with its manifest record.
-#[derive(Debug)]
-struct LiveTable {
-    meta: TableMeta,
-    table: Table,
+#[derive(Clone, Debug)]
+pub(crate) struct LiveTable {
+    pub(crate) meta: TableMeta,
+    pub(crate) table: Table,
 }
 
 #[derive(Debug)]
@@ -132,12 +134,15 @@ pub struct Db {
     dir: PathBuf,
     options: Options,
     wal: Writer,
-    mem: MemTable,
+    /// Shared with snapshots; writers copy it first if a snapshot still holds it.
+    mem: Arc<MemTable>,
     manifest: Manifest,
     /// Newest first: level 0 by descending number, then each deeper level by key range.
     tables: Vec<LiveTable>,
     cache: BlockCache,
     stats: Stats,
+    /// Point lookups served; atomic so reads need only a shared reference.
+    gets: AtomicU64,
     /// Counts every put and delete applied since open; snapshots record it.
     sequence: u64,
     /// Held for the lifetime of the handle; released on drop.
@@ -193,11 +198,12 @@ impl Db {
             dir,
             options,
             wal,
-            mem,
+            mem: Arc::new(mem),
             manifest,
             tables,
             cache,
             stats,
+            gets: AtomicU64::new(0),
             sequence: 0,
             _lock: lock,
         };
@@ -245,7 +251,7 @@ impl Db {
             key: key.to_vec(),
             value: value.to_vec(),
         })?;
-        self.mem.put(key, value);
+        self.mem_mut().put(key, value);
         self.stats.puts += 1;
         self.sequence += 1;
         self.maybe_flush()
@@ -255,7 +261,7 @@ impl Db {
     pub fn delete(&mut self, key: &[u8]) -> Result<()> {
         Self::check_key(key)?;
         self.wal.append(&Record::Delete { key: key.to_vec() })?;
-        self.mem.delete(key);
+        self.mem_mut().delete(key);
         self.stats.deletes += 1;
         self.sequence += 1;
         self.maybe_flush()
@@ -273,11 +279,11 @@ impl Db {
         for record in batch.records() {
             match record {
                 Record::Put { key, value } => {
-                    self.mem.put(key, value);
+                    self.mem_mut().put(key, value);
                     self.stats.puts += 1;
                 }
                 Record::Delete { key } => {
-                    self.mem.delete(key);
+                    self.mem_mut().delete(key);
                     self.stats.deletes += 1;
                 }
             }
@@ -286,30 +292,19 @@ impl Db {
         self.maybe_flush()
     }
 
+    fn mem_mut(&mut self) -> &mut MemTable {
+        Arc::make_mut(&mut self.mem)
+    }
+
     /// Fetch the current value for `key`.
-    pub fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+    pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         Self::check_key(key)?;
-        self.stats.gets += 1;
-        if let Some(entry) = self.mem.get(key) {
-            return Ok(entry.value().map(|v| v.to_vec()));
-        }
-        // Newest first; deeper levels only ever have one table covering a key.
-        for live in self.tables.iter_mut() {
-            if live.meta.level > 0 && !live.meta.covers(key) {
-                continue;
-            }
-            if let Some(entry) = live.table.get(key)? {
-                return Ok(match entry {
-                    Entry::Value(v) => Some(v),
-                    Entry::Tombstone => None,
-                });
-            }
-        }
-        Ok(None)
+        self.gets.fetch_add(1, Ordering::Relaxed);
+        lookup(&self.mem, &self.tables, key)
     }
 
     /// True if `key` currently has a value.
-    pub fn contains(&mut self, key: &[u8]) -> Result<bool> {
+    pub fn contains(&self, key: &[u8]) -> Result<bool> {
         Ok(self.get(key)?.is_some())
     }
 
@@ -357,7 +352,7 @@ impl Db {
         })?;
         self.tables.push(LiveTable { meta, table });
         self.sort_tables();
-        self.mem.clear();
+        self.mem = Arc::new(MemTable::new());
         self.reset_wal()?;
         self.stats.flushes += 1;
         self.maybe_compact()?;
@@ -393,7 +388,7 @@ impl Db {
 
     /// Every live key and value in key order. Loads everything into memory,
     /// so it is meant for tooling and small databases.
-    pub fn dump(&mut self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    pub fn dump(&self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         self.scan(None, None)?.collect_pairs()
     }
 
@@ -417,18 +412,19 @@ impl Db {
     }
 
     /// Number of live keys. Walks everything, so it is O(n).
-    pub fn len(&mut self) -> Result<usize> {
+    pub fn len(&self) -> Result<usize> {
         Ok(self.dump()?.len())
     }
 
     /// True when no live keys exist.
-    pub fn is_empty(&mut self) -> Result<bool> {
+    pub fn is_empty(&self) -> Result<bool> {
         Ok(self.len()? == 0)
     }
 
     /// Snapshot of counters and sizes.
     pub fn stats(&self) -> Stats {
         let mut s = self.stats.clone();
+        s.gets = self.gets.load(Ordering::Relaxed);
         s.memtable_entries = self.mem.len();
         s.memtable_bytes = self.mem.approximate_size();
         s.wal_bytes = self.wal.len();
@@ -448,39 +444,16 @@ impl Db {
         s
     }
 
-    /// Every source for a range scan, newest first: the memtable (snapshotted
-    /// so the scan does not borrow the database), then each live table.
-    fn scan_sources(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> Vec<Source> {
-        let mut sources: Vec<Source> = Vec::with_capacity(self.tables.len() + 1);
-        let snapshot: Vec<(Vec<u8>, Entry)> = self
-            .mem
-            .range(start, end)
-            .map(|(k, e)| (k.to_vec(), e.clone()))
-            .collect();
-        sources.push(source_from_vec(snapshot));
-        for live in &self.tables {
-            // Skip tables whose key range cannot intersect the request.
-            if start.is_some_and(|s| live.meta.largest.as_slice() < s) {
-                continue;
-            }
-            if end.is_some_and(|e| live.meta.smallest.as_slice() >= e) {
-                continue;
-            }
-            sources.push(Box::new(live.table.iter(start, end)));
-        }
-        sources
-    }
-
     /// Iterate live entries with `start <= key < end` in key order. `None`
     /// leaves that side of the range open. The returned scan is independent of
     /// the database handle: it sees the data as of this call.
-    pub fn scan(&mut self, start: Option<&[u8]>, end: Option<&[u8]>) -> Result<Scan> {
+    pub fn scan(&self, start: Option<&[u8]>, end: Option<&[u8]>) -> Result<Scan> {
         if let (Some(s), Some(e)) = (start, end) {
             if s > e {
                 return Err(Error::invalid("scan start is after scan end"));
             }
         }
-        Ok(Scan::new(self.scan_sources(start, end)))
+        Ok(Scan::new(sources_for(&self.mem, &self.tables, start, end)))
     }
 
     /// Smallest key greater than every key starting with `prefix`, or `None`
@@ -497,7 +470,7 @@ impl Db {
     }
 
     /// Iterate live entries whose key starts with `prefix`.
-    pub fn scan_prefix(&mut self, prefix: &[u8]) -> Result<Scan> {
+    pub fn scan_prefix(&self, prefix: &[u8]) -> Result<Scan> {
         let end = Self::prefix_end(prefix);
         self.scan(Some(prefix), end.as_deref())
     }
@@ -505,7 +478,7 @@ impl Db {
     /// Live entries in `[start, end)` from largest key to smallest. Collects
     /// the whole range into memory first, so bound the range when it is large.
     pub fn scan_reverse(
-        &mut self,
+        &self,
         start: Option<&[u8]>,
         end: Option<&[u8]>,
     ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
@@ -688,6 +661,56 @@ impl Db {
     pub fn close(mut self) -> Result<()> {
         self.wal.flush()
     }
+}
+
+/// Point lookup over a memtable and a newest-first table list.
+///
+/// The memtable is authoritative when it has an entry (value or tombstone);
+/// otherwise tables are consulted newest first, and deeper levels, which hold
+/// one sorted run, are skipped when their key range cannot contain `key`.
+pub(crate) fn lookup(mem: &MemTable, tables: &[LiveTable], key: &[u8]) -> Result<Option<Vec<u8>>> {
+    if let Some(entry) = mem.get(key) {
+        return Ok(entry.value().map(|v| v.to_vec()));
+    }
+    for live in tables {
+        if live.meta.level > 0 && !live.meta.covers(key) {
+            continue;
+        }
+        if let Some(entry) = live.table.get(key)? {
+            return Ok(match entry {
+                Entry::Value(v) => Some(v),
+                Entry::Tombstone => None,
+            });
+        }
+    }
+    Ok(None)
+}
+
+/// Every source for a range scan, newest first: a copy of the memtable's
+/// slice of the range (so the scan does not borrow the database), then each
+/// table whose key range can intersect the request.
+pub(crate) fn sources_for(
+    mem: &MemTable,
+    tables: &[LiveTable],
+    start: Option<&[u8]>,
+    end: Option<&[u8]>,
+) -> Vec<Source> {
+    let mut sources: Vec<Source> = Vec::with_capacity(tables.len() + 1);
+    let copy: Vec<(Vec<u8>, Entry)> = mem
+        .range(start, end)
+        .map(|(k, e)| (k.to_vec(), e.clone()))
+        .collect();
+    sources.push(source_from_vec(copy));
+    for live in tables {
+        if start.is_some_and(|s| live.meta.largest.as_slice() < s) {
+            continue;
+        }
+        if end.is_some_and(|e| live.meta.smallest.as_slice() >= e) {
+            continue;
+        }
+        sources.push(Box::new(live.table.iter(start, end)));
+    }
+    sources
 }
 
 /// Order tables the way reads need them: level 0 newest first, then deeper levels by range.

@@ -37,6 +37,7 @@ impl Error {
         matches!(self, Error::Corruption(_))
     }
 
+    #[allow(dead_code)] // used by the protocol and client modules
     pub(crate) fn protocol(msg: impl Into<String>) -> Self {
         Error::Protocol(msg.into())
     }
