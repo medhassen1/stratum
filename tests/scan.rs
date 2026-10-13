@@ -4,16 +4,21 @@ use common::temp_dir;
 use stratum::{Db, Options};
 
 fn small() -> Options {
-    Options::new().memtable_bytes(1024).block_size(128).l0_compaction_trigger(0)
+    Options::new()
+        .memtable_bytes(1024)
+        .block_size(128)
+        .l0_compaction_trigger(0)
 }
 
 fn keys(scan: stratum::Scan) -> Vec<String> {
-    scan.map(|r| String::from_utf8(r.unwrap().0).unwrap()).collect()
+    scan.map(|r| String::from_utf8(r.unwrap().0).unwrap())
+        .collect()
 }
 
 fn fill(db: &mut Db, n: u32) {
     for i in 0..n {
-        db.put(format!("key-{i:04}").as_bytes(), format!("v{i}").as_bytes()).unwrap();
+        db.put(format!("key-{i:04}").as_bytes(), format!("v{i}").as_bytes())
+            .unwrap();
     }
 }
 
@@ -24,7 +29,10 @@ fn scan_all_returns_sorted_live_entries() {
     for k in ["delta", "alpha", "charlie", "bravo"] {
         db.put(k.as_bytes(), k.as_bytes()).unwrap();
     }
-    assert_eq!(keys(db.scan(None, None).unwrap()), ["alpha", "bravo", "charlie", "delta"]);
+    assert_eq!(
+        keys(db.scan(None, None).unwrap()),
+        ["alpha", "bravo", "charlie", "delta"]
+    );
 }
 
 #[test]
@@ -34,8 +42,14 @@ fn scan_respects_half_open_bounds() {
     fill(&mut db, 20);
     let got = keys(db.scan(Some(b"key-0005"), Some(b"key-0008")).unwrap());
     assert_eq!(got, ["key-0005", "key-0006", "key-0007"]);
-    assert_eq!(keys(db.scan(Some(b"key-0018"), None).unwrap()), ["key-0018", "key-0019"]);
-    assert_eq!(keys(db.scan(None, Some(b"key-0002")).unwrap()), ["key-0000", "key-0001"]);
+    assert_eq!(
+        keys(db.scan(Some(b"key-0018"), None).unwrap()),
+        ["key-0018", "key-0019"]
+    );
+    assert_eq!(
+        keys(db.scan(None, Some(b"key-0002")).unwrap()),
+        ["key-0000", "key-0001"]
+    );
     assert!(keys(db.scan(Some(b"key-0005"), Some(b"key-0005")).unwrap()).is_empty());
     assert!(keys(db.scan(Some(b"zzz"), None).unwrap()).is_empty());
 }
@@ -52,7 +66,11 @@ fn scan_merges_memtable_and_many_tables() {
     let dir = temp_dir("scan-merge");
     let mut db = Db::open(&dir, small()).unwrap();
     fill(&mut db, 800);
-    assert!(db.stats().num_tables >= 5, "need several tables, got {}", db.stats().num_tables);
+    assert!(
+        db.stats().num_tables >= 5,
+        "need several tables, got {}",
+        db.stats().num_tables
+    );
     let all = keys(db.scan(None, None).unwrap());
     assert_eq!(all.len(), 800);
     assert!(all.windows(2).all(|w| w[0] < w[1]));
@@ -105,11 +123,19 @@ fn scan_limit_stops_early() {
 fn prefix_scans_use_the_next_prefix_as_bound() {
     let dir = temp_dir("scan-prefix");
     let mut db = Db::open(&dir, Options::default()).unwrap();
-    for k in ["user:1", "user:2", "user:3", "users", "usev", "uses", "post:1"] {
+    for k in [
+        "user:1", "user:2", "user:3", "users", "usev", "uses", "post:1",
+    ] {
         db.put(k.as_bytes(), b"x").unwrap();
     }
-    assert_eq!(keys(db.scan_prefix(b"user:").unwrap()), ["user:1", "user:2", "user:3"]);
-    assert_eq!(keys(db.scan_prefix(b"user").unwrap()), ["user:1", "user:2", "user:3", "users"]);
+    assert_eq!(
+        keys(db.scan_prefix(b"user:").unwrap()),
+        ["user:1", "user:2", "user:3"]
+    );
+    assert_eq!(
+        keys(db.scan_prefix(b"user").unwrap()),
+        ["user:1", "user:2", "user:3", "users"]
+    );
     assert!(keys(db.scan_prefix(b"nothing").unwrap()).is_empty());
     assert_eq!(keys(db.scan_prefix(b"").unwrap()).len(), 7);
 }
@@ -139,7 +165,10 @@ fn reverse_scan_returns_descending_keys() {
     fill(&mut db, 40);
     db.delete(b"key-0038").unwrap();
     let rows = db.scan_reverse(Some(b"key-0035"), None).unwrap();
-    let got: Vec<String> = rows.into_iter().map(|(k, _)| String::from_utf8(k).unwrap()).collect();
+    let got: Vec<String> = rows
+        .into_iter()
+        .map(|(k, _)| String::from_utf8(k).unwrap())
+        .collect();
     assert_eq!(got, ["key-0039", "key-0037", "key-0036", "key-0035"]);
 }
 
@@ -157,4 +186,3 @@ fn a_scan_is_a_snapshot_unaffected_by_later_writes() {
     assert_eq!(got[0], "key-0000");
     assert!(!got.contains(&"key-9999".to_string()));
 }
-
