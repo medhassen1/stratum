@@ -174,7 +174,8 @@ fn random_ops_with_compaction_scans_and_reopens_match_model() {
     let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let space = 150;
     let mut db = Db::open(&dir, compacting()).unwrap();
-    let mut compactions_seen = 0;
+    // Counters reset when the handle is reopened, so accumulate them here.
+    let mut compactions_seen = 0u64;
 
     for step in 0..4000 {
         match rng.below(100) {
@@ -210,13 +211,14 @@ fn random_ops_with_compaction_scans_and_reopens_match_model() {
             }
             85..=92 => check_scan(&mut db, &model, &mut rng, space),
             93..=94 => {
-                compactions_seen += db.compact().unwrap();
+                db.compact().unwrap();
             }
             95 => {
                 db.compact_all().unwrap();
                 assert!(db.stats().tables_per_level.iter().take(3).all(|&n| n == 0));
             }
             96..=97 => {
+                compactions_seen += db.stats().compactions;
                 db.close().unwrap();
                 db = Db::open(&dir, compacting()).unwrap();
             }
@@ -228,7 +230,7 @@ fn random_ops_with_compaction_scans_and_reopens_match_model() {
     }
     let stats = db.stats();
     assert!(
-        stats.compactions + compactions_seen as u64 > 3,
+        stats.compactions + compactions_seen > 3,
         "compaction never ran: {stats}"
     );
     check_all(&mut db, &model, space);
