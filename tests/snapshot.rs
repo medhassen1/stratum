@@ -136,3 +136,19 @@ fn snapshot_reverse_scan_dump_and_multi_get() {
     assert!(snap.scan(Some(b"z"), Some(b"a")).is_err());
     assert!(snap.get(b"").is_err());
 }
+
+#[test]
+fn snapshots_record_the_sequence_they_were_taken_at() {
+    let dir = temp_dir("snap-seq");
+    let mut db = Db::open(&dir, manual()).unwrap();
+    let empty = db.snapshot();
+    db.put(b"a", b"1").unwrap();
+    let one = db.snapshot();
+    db.put(b"b", b"2").unwrap();
+    db.delete(b"a").unwrap();
+    let three = db.snapshot();
+    assert_eq!((empty.sequence(), one.sequence(), three.sequence()), (0, 1, 3));
+    assert!(empty.dump().unwrap().is_empty());
+    assert_eq!(one.dump().unwrap().len(), 1);
+    assert_eq!(three.dump().unwrap(), vec![(b"b".to_vec(), b"2".to_vec())]);
+}
