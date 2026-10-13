@@ -195,3 +195,53 @@ fn writers_match_their_models_while_readers_check_invariants() {
     let stats = db.stats();
     assert!(stats.flushes > 5, "expected plenty of flushes\n{stats}");
 }
+
+#[test]
+fn batches_are_atomic_for_snapshots_and_multi_get() {
+    const ROUNDS: u64 = 2000;
+    let db = SharedDb::open(temp_dir("atomic-batch"), busy_options()).unwrap();
+    let mut seed = WriteBatch::new();
+    seed.put(b"left", &0u64.to_be_bytes())
+        .put(b"right", &0u64.to_be_bytes());
+    db.write(&seed).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+
+    let readers: Vec<_> = (0..3)
+        .map(|_| {
+            let db = db.clone();
+            let done = Arc::clone(&done);
+            thread::spawn(move || {
+                let mut seen = 0u64;
+                while !done.load(Ordering::SeqCst) {
+                    let snap = db.snapshot();
+                    let a = snap.get(b"left").unwrap().unwrap();
+                    thread::yield_now();
+                    let b = snap.get(b"right").unwrap().unwrap();
+                    assert_eq!(a, b, "snapshot saw half of a batch");
+
+                    let pair = db.multi_get(&[b"left", b"right"]).unwrap();
+                    assert_eq!(pair[0], pair[1], "multi_get saw half of a batch");
+                    seen += 1;
+                }
+                seen
+            })
+        })
+        .collect();
+
+    for n in 1..=ROUNDS {
+        let mut batch = WriteBatch::new();
+        batch
+            .put(b"left", &n.to_be_bytes())
+            .put(b"right", &n.to_be_bytes());
+        // Unrelated churn so flushes and compactions interleave with the pair.
+        batch.put(format!("filler{:04}", n % 97).as_bytes(), &[0u8; 48]);
+        db.write(&batch).unwrap();
+    }
+    done.store(true, Ordering::SeqCst);
+    let seen: u64 = readers.into_iter().map(|r| r.join().unwrap()).sum();
+    assert!(seen > 0);
+    assert_eq!(
+        db.get(b"left").unwrap(),
+        Some(ROUNDS.to_be_bytes().to_vec())
+    );
+}
