@@ -9,10 +9,11 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use crate::batch::WriteBatch;
-use crate::cache::BlockCache;
+use crate::cache::{BlockCache, CacheStats};
+use crate::compaction::{self, Task};
 use crate::error::{Error, Result};
 use crate::files::{list_sst_numbers, sst_path, wal_path};
-use crate::iter::{source_from_vec, Scan, Source};
+use crate::iter::{source_from_vec, MergeIter, Scan, Source};
 use crate::lock::DirLock;
 use crate::manifest::{Manifest, TableMeta, VersionEdit, MANIFEST_TMP_NAME};
 use crate::memtable::{Entry, MemTable};
@@ -45,6 +46,20 @@ pub struct Stats {
     pub migrated_manifest: bool,
     /// Number of manifest rewrites so far, across the life of the directory.
     pub manifest_generation: u64,
+    /// Compactions completed since this handle was opened.
+    pub compactions: u64,
+    /// Bytes written to new tables by those compactions.
+    pub compaction_bytes_written: u64,
+    /// Entries discarded by compactions (shadowed versions and dead tombstones).
+    pub compaction_entries_dropped: u64,
+    /// Live tables at each level, starting from level 0.
+    pub tables_per_level: Vec<usize>,
+    /// Block cache lookups that were served from memory.
+    pub cache_hits: u64,
+    /// Block cache lookups that went to disk.
+    pub cache_misses: u64,
+    /// Bytes of decoded blocks currently cached.
+    pub cache_bytes: usize,
 }
 
 /// Description of one live SSTable, for tooling.
@@ -74,8 +89,32 @@ impl std::fmt::Display for Stats {
         writeln!(f, "recovered records:  {}", self.recovered_records)?;
         writeln!(f, "recovered torn wal: {}", self.recovered_truncated)?;
         writeln!(f, "manifest generation:{:>3}", self.manifest_generation)?;
-        write!(f, "orphans removed:    {}", self.orphans_removed)
+        writeln!(f, "orphans removed:    {}", self.orphans_removed)?;
+        writeln!(f, "compactions:        {}", self.compactions)?;
+        writeln!(f, "compacted bytes:    {}", self.compaction_bytes_written)?;
+        writeln!(f, "entries dropped:    {}", self.compaction_entries_dropped)?;
+        writeln!(f, "tables per level:   {:?}", self.tables_per_level)?;
+        write!(
+            f,
+            "block cache:        {} hits, {} misses, {} bytes",
+            self.cache_hits, self.cache_misses, self.cache_bytes
+        )
     }
+}
+
+/// What one compaction did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompactionReport {
+    pub input_level: u32,
+    pub output_level: u32,
+    pub tables_in: usize,
+    pub tables_out: usize,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub entries_in: u64,
+    pub entries_out: u64,
+    /// True if tombstones were discarded because nothing deeper could hold older versions.
+    pub dropped_tombstones: bool,
 }
 
 /// A table that is part of the current version, with its manifest record.
@@ -378,6 +417,12 @@ impl Db {
         s.table_bytes = self.tables.iter().map(|t| t.table.file_size()).sum();
         s.table_entries = self.tables.iter().map(|t| t.table.num_entries()).sum();
         s.manifest_generation = self.manifest.generation;
+        let levels = self.manifest.max_level() as usize + 1;
+        s.tables_per_level = (0..levels as u32).map(|l| self.manifest.level_tables(l).len()).collect();
+        let cache = self.cache.stats();
+        s.cache_hits = cache.hits;
+        s.cache_misses = cache.misses;
+        s.cache_bytes = cache.used_bytes;
         s
     }
 
