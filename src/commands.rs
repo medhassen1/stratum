@@ -61,6 +61,10 @@ pub fn execute(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
         "MGET" => mget(db, rest),
         "MSET" => mset(db, rest),
         "SCAN" => scan(db, rest),
+        "STATS" => stats(db, rest),
+        "FLUSH" => flush(db, rest),
+        "COMPACT" => compact(db, rest),
+        "SEQ" => seq(db, rest),
         "QUIT" => Reply {
             value: Value::ok(),
             close: true,
@@ -152,6 +156,50 @@ fn mset(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
         Ok(()) => Reply::ok(Value::ok()),
         Err(e) => e.into(),
     }
+}
+
+fn stats(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
+    if !args.is_empty() {
+        return wrong_arity("stats");
+    }
+    Reply::ok(Value::bulk(db.stats().to_string()))
+}
+
+fn flush(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
+    if !args.is_empty() {
+        return wrong_arity("flush");
+    }
+    match db.flush() {
+        Ok(()) => Reply::ok(Value::ok()),
+        Err(e) => e.into(),
+    }
+}
+
+/// `COMPACT [FULL]`: replies with how many compactions ran. `FULL` merges
+/// everything into the bottom level and replies 1, or 0 if nothing needed it.
+fn compact(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
+    let full = match args {
+        [] => false,
+        [opt] if opt.eq_ignore_ascii_case(b"FULL") => true,
+        _ => return wrong_arity("compact"),
+    };
+    let result = if full {
+        db.compact_all().map(|report| usize::from(report.is_some()))
+    } else {
+        db.compact()
+    };
+    match result {
+        Ok(n) => Reply::ok(Value::Integer(n as i64)),
+        Err(e) => e.into(),
+    }
+}
+
+/// The database's logical clock, handy for checking that writes landed.
+fn seq(db: &SharedDb, args: &[Vec<u8>]) -> Reply {
+    if !args.is_empty() {
+        return wrong_arity("seq");
+    }
+    Reply::ok(Value::Integer(db.sequence() as i64))
 }
 
 /// Rows returned by `SCAN` when no `LIMIT` is given.
@@ -446,6 +494,45 @@ mod tests {
             "SCAN BOGUS",
             "SCAN PREFIX a FROM b",
             "SCAN FROM z TO a",
+        ] {
+            assert!(matches!(run(&db, line), Value::Error(_)), "{line}");
+        }
+    }
+
+    #[test]
+    fn stats_flush_seq_and_compact() {
+        let db = db("maintenance");
+        run(&db, "SET a 1");
+        run(&db, "SET b 2");
+        assert_eq!(run(&db, "SEQ"), Value::Integer(2));
+        let Value::Bulk(text) = run(&db, "STATS") else {
+            panic!("stats is a bulk string")
+        };
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("puts:               2"), "{text}");
+        assert_eq!(run(&db, "FLUSH"), Value::ok());
+        assert_eq!(db.stats().num_tables, 1);
+        assert_eq!(run(&db, "COMPACT"), Value::Integer(0));
+        assert_eq!(
+            run(&db, "COMPACT FULL"),
+            Value::Integer(1),
+            "moves the level 0 table to the bottom"
+        );
+        assert_eq!(
+            run(&db, "COMPACT FULL"),
+            Value::Integer(0),
+            "a lone bottom table needs no rewrite"
+        );
+        run(&db, "SET c 3");
+        run(&db, "FLUSH");
+        assert_eq!(run(&db, "compact full"), Value::Integer(1));
+        assert_eq!(db.stats().num_tables, 1);
+        for line in [
+            "STATS x",
+            "FLUSH x",
+            "SEQ x",
+            "COMPACT NOW",
+            "COMPACT FULL x",
         ] {
             assert!(matches!(run(&db, line), Value::Error(_)), "{line}");
         }
