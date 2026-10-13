@@ -9,7 +9,10 @@ use common::temp_dir;
 use stratum::{Db, Options};
 
 fn opts() -> Options {
-    Options::new().memtable_bytes(1024).block_size(128).l0_compaction_trigger(0)
+    Options::new()
+        .memtable_bytes(1024)
+        .block_size(128)
+        .l0_compaction_trigger(0)
 }
 
 fn names(dir: &Path, suffix: &str) -> Vec<String> {
@@ -25,7 +28,11 @@ fn names(dir: &Path, suffix: &str) -> Vec<String> {
 fn populate(dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut db = Db::open(dir, opts()).unwrap();
     for i in 0..200u32 {
-        db.put(format!("key-{i:04}").as_bytes(), format!("value-{i}").as_bytes()).unwrap();
+        db.put(
+            format!("key-{i:04}").as_bytes(),
+            format!("value-{i}").as_bytes(),
+        )
+        .unwrap();
     }
     db.delete(b"key-0007").unwrap();
     let dump = db.dump().unwrap();
@@ -45,10 +52,16 @@ fn a_database_without_a_manifest_is_migrated() {
     assert_eq!(s.tables_per_level, vec![s.num_tables]);
     assert_eq!(db.dump().unwrap(), expected);
     db.close().unwrap();
-    assert!(dir.join("MANIFEST").exists(), "migration must persist the manifest");
+    assert!(
+        dir.join("MANIFEST").exists(),
+        "migration must persist the manifest"
+    );
 
     let db = Db::open(&dir, opts()).unwrap();
-    assert!(!db.stats().migrated_manifest, "second open reads the saved manifest");
+    assert!(
+        !db.stats().migrated_manifest,
+        "second open reads the saved manifest"
+    );
 }
 
 #[test]
@@ -80,5 +93,19 @@ fn orphan_tables_are_deleted_and_never_served() {
     db.put(b"fresh", b"x").unwrap();
     db.flush().unwrap();
     let newest = names(&dir, ".sst").pop().unwrap();
-    assert!(newest.as_str() > "000501.sst", "file numbers must not be reused: {newest}");
+    assert!(
+        newest.as_str() > "000501.sst",
+        "file numbers must not be reused: {newest}"
+    );
+}
+
+#[test]
+fn a_manifest_that_lists_a_missing_table_is_corruption() {
+    let dir = temp_dir("rec-missing");
+    populate(&dir);
+    let victim = names(&dir, ".sst").remove(0);
+    fs::remove_file(dir.join(&victim)).unwrap();
+    let err = Db::open(&dir, opts()).unwrap_err();
+    assert!(err.is_corruption(), "{err}");
+    assert!(err.to_string().contains("missing"), "{err}");
 }
