@@ -371,5 +371,37 @@ mod tests {
         assert_eq!(m.next_file_number, 3);
     }
 
+    #[test]
+    fn save_then_load_round_trips_and_bumps_generation() {
+        let dir = temp_dir("save");
+        assert_eq!(Manifest::load(&dir).unwrap(), None);
+        let mut m = sample();
+        m.save(&dir).unwrap();
+        assert_eq!(m.generation, 4);
+        assert_eq!(Manifest::load(&dir).unwrap(), Some(m.clone()));
+        assert!(!dir.join(MANIFEST_TMP_NAME).exists(), "temporary file must be renamed away");
+        m.save(&dir).unwrap();
+        assert_eq!(Manifest::load(&dir).unwrap().unwrap().generation, 5);
+    }
+
+    #[test]
+    fn a_stale_temporary_file_does_not_affect_load() {
+        let dir = temp_dir("stale-tmp");
+        let mut m = sample();
+        m.save(&dir).unwrap();
+        fs::write(dir.join(MANIFEST_TMP_NAME), b"half written garbage").unwrap();
+        assert_eq!(Manifest::load(&dir).unwrap(), Some(m));
+    }
+
+    #[test]
+    fn load_reports_a_corrupt_manifest() {
+        let dir = temp_dir("corrupt");
+        sample().clone().save(&dir).unwrap();
+        let mut bytes = fs::read(dir.join(MANIFEST_NAME)).unwrap();
+        bytes[10] ^= 0xFF;
+        fs::write(dir.join(MANIFEST_NAME), bytes).unwrap();
+        assert!(Manifest::load(&dir).unwrap_err().is_corruption());
+    }
+
     // @@MANIFEST_TESTS
 }
