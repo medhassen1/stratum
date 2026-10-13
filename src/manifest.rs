@@ -322,5 +322,28 @@ mod tests {
         assert!(m.validate().is_err());
     }
 
+    #[test]
+    fn level_queries() {
+        let m = sample();
+        let l0: Vec<u64> = m.level_tables(0).iter().map(|t| t.number).collect();
+        assert_eq!(l0, vec![5, 4], "level 0 is newest first");
+        let l1: Vec<u64> = m.level_tables(1).iter().map(|t| t.number).collect();
+        assert_eq!(l1, vec![2, 3], "deeper levels are by key range");
+        assert_eq!(m.level_bytes(1), 200 + 300);
+        assert_eq!(m.max_level(), 1);
+        assert!(m.table(3).is_some() && m.table(99).is_none());
+        assert!(m.level_tables(7).is_empty());
+    }
+
+    #[test]
+    fn table_meta_range_predicates() {
+        let t = meta(1, 1, "d", "k");
+        assert!(t.covers(b"d") && t.covers(b"k") && t.covers(b"f"));
+        assert!(!t.covers(b"c") && !t.covers(b"l"));
+        assert!(t.overlaps(b"a", b"d") && t.overlaps(b"k", b"z") && t.overlaps(b"e", b"f"));
+        assert!(!t.overlaps(b"a", b"c") && !t.overlaps(b"l", b"z"));
+        assert_eq!(TableMeta::new(2, 0, b"a", b"b").num_entries, 0);
+    }
+
     // @@MANIFEST_TESTS
 }
