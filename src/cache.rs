@@ -237,5 +237,22 @@ mod tests {
     #[allow(unused_imports)]
     use super::*;
 
+    fn cache(cap: usize) -> LruCache<&'static str, u32> {
+        LruCache::new(cap)
+    }
+
+    #[test]
+    fn insert_and_get() {
+        let mut c = cache(10);
+        assert!(c.is_empty());
+        c.insert("a", 1, 1);
+        c.insert("b", 2, 1);
+        assert_eq!(c.get(&"a"), Some(&1));
+        assert_eq!(c.peek(&"b"), Some(&2));
+        assert_eq!(c.get(&"zzz"), None);
+        assert_eq!((c.len(), c.used(), c.capacity()), (2, 2, 10));
+        assert!(c.contains(&"a") && !c.contains(&"q"));
+    }
+
     // @@CACHE_TESTS
 }
