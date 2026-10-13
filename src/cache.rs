@@ -289,5 +289,43 @@ mod tests {
         assert_eq!(c.used(), 9);
     }
 
+    #[test]
+    fn replacing_a_key_updates_charge_and_recency() {
+        let mut c = cache(10);
+        c.insert("a", 1, 4);
+        c.insert("b", 2, 4);
+        c.insert("a", 9, 2);
+        assert_eq!(c.used(), 6);
+        assert_eq!(c.get(&"a"), Some(&9));
+        assert_eq!(c.keys_by_recency(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn remove_retain_and_clear() {
+        let mut c = cache(10);
+        for (i, k) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            c.insert(k, i as u32, 1);
+        }
+        assert_eq!(c.remove(&"b"), Some(1));
+        assert_eq!(c.remove(&"b"), None);
+        assert_eq!(c.retain(|_, v| *v % 2 == 0), 1);
+        assert_eq!(c.keys_by_recency(), vec!["c", "a"]);
+        c.clear();
+        assert!(c.is_empty() && c.used() == 0);
+        c.insert("z", 0, 1);
+        assert_eq!(c.keys_by_recency(), vec!["z"]);
+    }
+
+    #[test]
+    fn slots_are_reused_after_eviction() {
+        let mut c = cache(2);
+        for i in 0..100u32 {
+            let key: &'static str = Box::leak(format!("k{i}").into_boxed_str());
+            c.insert(key, i, 1);
+        }
+        assert_eq!(c.len(), 2);
+        assert!(c.nodes.len() <= 3, "slab grew to {}", c.nodes.len());
+    }
+
     // @@CACHE_TESTS
 }
