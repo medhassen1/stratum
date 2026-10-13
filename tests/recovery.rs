@@ -125,3 +125,30 @@ fn a_damaged_manifest_is_reported_not_ignored() {
         "a bad manifest must not delete tables"
     );
 }
+
+#[test]
+fn a_crash_between_manifest_update_and_wal_reset_replays_harmlessly() {
+    let dir = temp_dir("rec-wal-replay");
+    let mut db = Db::open(&dir, opts()).unwrap();
+    for i in 0..10u32 {
+        db.put(format!("k{i}").as_bytes(), b"older").unwrap();
+    }
+    db.flush().unwrap();
+    // The writes of the flush that "crashes": an update, a delete and an insert.
+    db.put(b"k5", b"newer").unwrap();
+    db.delete(b"k3").unwrap();
+    db.put(b"k99", b"added").unwrap();
+    db.sync().unwrap();
+    let wal_before_flush = fs::read(db.wal_path()).unwrap();
+    db.flush().unwrap();
+    let expected = db.dump().unwrap();
+    db.close().unwrap();
+
+    // The table and manifest are durable, but the WAL still holds the same records.
+    fs::write(dir.join("wal.log"), wal_before_flush).unwrap();
+    let mut db = Db::open(&dir, opts()).unwrap();
+    assert_eq!(db.stats().recovered_records, 3);
+    assert_eq!(db.dump().unwrap(), expected);
+    assert_eq!(db.get(b"k5").unwrap(), Some(b"newer".to_vec()));
+    assert_eq!(db.get(b"k3").unwrap(), None);
+}
