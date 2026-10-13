@@ -9,9 +9,11 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use crate::batch::WriteBatch;
+use crate::cache::BlockCache;
 use crate::error::{Error, Result};
 use crate::files::{list_sst_numbers, sst_path, wal_path};
 use crate::lock::DirLock;
+use crate::manifest::{Manifest, TableMeta, VersionEdit, MANIFEST_TMP_NAME};
 use crate::memtable::{Entry, MemTable};
 use crate::options::Options;
 use crate::sstable::{Table, TableBuilder};
@@ -34,11 +36,21 @@ pub struct Stats {
     pub recovered_records: usize,
     /// True if the WAL had a torn tail that was discarded at open.
     pub recovered_truncated: bool,
+    /// Tables found on disk but absent from the manifest, deleted at open.
+    pub orphans_removed: usize,
+    /// Leftover `.tmp` files deleted at open.
+    pub temp_files_removed: usize,
+    /// True if this open created the manifest for a pre-manifest database.
+    pub migrated_manifest: bool,
+    /// Number of manifest rewrites so far, across the life of the directory.
+    pub manifest_generation: u64,
 }
 
 /// Description of one live SSTable, for tooling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableInfo {
+    pub number: u64,
+    pub level: u32,
     pub path: PathBuf,
     pub file_size: u64,
     pub num_entries: u64,
@@ -59,8 +71,17 @@ impl std::fmt::Display for Stats {
         writeln!(f, "sstable bytes:      {}", self.table_bytes)?;
         writeln!(f, "sstable entries:    {}", self.table_entries)?;
         writeln!(f, "recovered records:  {}", self.recovered_records)?;
-        write!(f, "recovered torn wal: {}", self.recovered_truncated)
+        writeln!(f, "recovered torn wal: {}", self.recovered_truncated)?;
+        writeln!(f, "manifest generation:{:>3}", self.manifest_generation)?;
+        write!(f, "orphans removed:    {}", self.orphans_removed)
     }
+}
+
+/// A table that is part of the current version, with its manifest record.
+#[derive(Debug)]
+struct LiveTable {
+    meta: TableMeta,
+    table: Table,
 }
 
 #[derive(Debug)]
@@ -69,9 +90,10 @@ pub struct Db {
     options: Options,
     wal: Writer,
     mem: MemTable,
-    /// Oldest first.
-    tables: Vec<Table>,
-    next_file_number: u64,
+    manifest: Manifest,
+    /// Newest first: level 0 by descending number, then each deeper level by key range.
+    tables: Vec<LiveTable>,
+    cache: BlockCache,
     stats: Stats,
     /// Held for the lifetime of the handle; released on drop.
     _lock: DirLock,
@@ -94,14 +116,10 @@ impl Db {
         }
 
         let lock = DirLock::acquire(&dir)?;
-        let numbers = list_sst_numbers(&dir)?;
-        let mut tables = Vec::with_capacity(numbers.len());
-        for n in &numbers {
-            tables.push(Table::open(sst_path(&dir, *n))?);
-        }
-        let next_file_number = numbers.last().map_or(1, |n| n + 1);
-
         let mut stats = Stats::default();
+        stats.temp_files_removed = remove_temp_files(&dir)?;
+        let cache = BlockCache::new(options.block_cache_bytes);
+        let (manifest, tables) = load_version(&dir, &cache, &mut stats)?;
         let mut mem = MemTable::new();
         let wal_file = wal_path(&dir);
         if wal_file.exists() {
@@ -129,8 +147,9 @@ impl Db {
             options,
             wal,
             mem,
+            manifest,
             tables,
-            next_file_number,
+            cache,
             stats,
             _lock: lock,
         };
@@ -216,8 +235,12 @@ impl Db {
         if let Some(entry) = self.mem.get(key) {
             return Ok(entry.value().map(|v| v.to_vec()));
         }
-        for table in self.tables.iter_mut().rev() {
-            if let Some(entry) = table.get(key)? {
+        // Newest first; deeper levels only ever have one table covering a key.
+        for live in self.tables.iter_mut() {
+            if live.meta.level > 0 && !live.meta.covers(key) {
+                continue;
+            }
+            if let Some(entry) = live.table.get(key)? {
                 return Ok(match entry {
                     Entry::Value(v) => Some(v),
                     Entry::Tombstone => None,
@@ -239,12 +262,13 @@ impl Db {
         Ok(())
     }
 
-    /// Write the memtable to a new SSTable and reset the WAL.
+    /// Write the memtable to a new level 0 SSTable, record it in the manifest
+    /// and reset the WAL.
     pub fn flush(&mut self) -> Result<()> {
         if self.mem.is_empty() {
             return Ok(());
         }
-        let number = self.next_file_number;
+        let number = self.manifest.allocate_file_number();
         let path = sst_path(&self.dir, number);
         let mut builder = TableBuilder::create(&path, self.options.table.clone())?;
         for (key, entry) in self.mem.iter() {
@@ -253,17 +277,46 @@ impl Db {
                 return Err(e);
             }
         }
-        if let Err(e) = builder.finish() {
-            let _ = fs::remove_file(&path);
-            return Err(e);
-        }
-        let table = Table::open(&path)?;
-        self.tables.push(table);
-        self.next_file_number = number + 1;
+        let summary = match builder.finish() {
+            Ok(summary) => summary,
+            Err(e) => {
+                let _ = fs::remove_file(&path);
+                return Err(e);
+            }
+        };
+        let meta = TableMeta {
+            number,
+            level: 0,
+            file_size: summary.file_size,
+            num_entries: summary.num_entries,
+            smallest: summary.first_key.clone().unwrap_or_default(),
+            largest: summary.last_key.clone().unwrap_or_default(),
+        };
+        let table = Table::open_with(&path, number, Some(self.cache.clone()))?;
+        self.commit(&VersionEdit {
+            added: vec![meta.clone()],
+            removed: vec![],
+        })?;
+        self.tables.push(LiveTable { meta, table });
+        self.sort_tables();
         self.mem.clear();
         self.reset_wal()?;
         self.stats.flushes += 1;
         Ok(())
+    }
+
+    /// Persist `edit` to the manifest. In-memory state changes only if the save succeeds.
+    fn commit(&mut self, edit: &VersionEdit) -> Result<()> {
+        let mut next = self.manifest.clone();
+        next.apply(edit)?;
+        next.save(&self.dir)?;
+        self.manifest = next;
+        Ok(())
+    }
+
+    /// Restore the newest-first order that reads rely on.
+    fn sort_tables(&mut self) {
+        sort_live(&mut self.tables);
     }
 
     fn reset_wal(&mut self) -> Result<()> {
@@ -284,8 +337,9 @@ impl Db {
     pub fn dump(&mut self) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
         let mut merged: std::collections::BTreeMap<Vec<u8>, Entry> =
             std::collections::BTreeMap::new();
-        for table in self.tables.iter_mut() {
-            for (k, e) in table.scan()? {
+        // Oldest data first so newer entries overwrite it.
+        for live in self.tables.iter_mut().rev() {
+            for (k, e) in live.table.scan()? {
                 merged.insert(k, e);
             }
         }
@@ -303,16 +357,21 @@ impl Db {
 
     /// Live SSTables, oldest first.
     pub fn tables(&self) -> Vec<TableInfo> {
-        self.tables
+        let mut infos: Vec<TableInfo> = self
+            .tables
             .iter()
-            .map(|t| TableInfo {
-                path: t.path().to_path_buf(),
-                file_size: t.file_size(),
-                num_entries: t.num_entries(),
-                num_blocks: t.num_blocks(),
-                last_key: t.last_key().map(|k| k.to_vec()),
+            .map(|l| TableInfo {
+                number: l.meta.number,
+                level: l.meta.level,
+                path: l.table.path().to_path_buf(),
+                file_size: l.table.file_size(),
+                num_entries: l.table.num_entries(),
+                num_blocks: l.table.num_blocks(),
+                last_key: l.table.last_key().map(|k| k.to_vec()),
             })
-            .collect()
+            .collect();
+        infos.sort_by_key(|i| (i.level, i.number));
+        infos
     }
 
     /// Number of live keys. Walks everything, so it is O(n).
@@ -332,8 +391,9 @@ impl Db {
         s.memtable_bytes = self.mem.approximate_size();
         s.wal_bytes = self.wal.len();
         s.num_tables = self.tables.len();
-        s.table_bytes = self.tables.iter().map(|t| t.file_size()).sum();
-        s.table_entries = self.tables.iter().map(|t| t.num_entries()).sum();
+        s.table_bytes = self.tables.iter().map(|t| t.table.file_size()).sum();
+        s.table_entries = self.tables.iter().map(|t| t.table.num_entries()).sum();
+        s.manifest_generation = self.manifest.generation;
         s
     }
 
@@ -341,4 +401,103 @@ impl Db {
     pub fn close(mut self) -> Result<()> {
         self.wal.flush()
     }
+}
+
+/// Order tables the way reads need them: level 0 newest first, then deeper levels by range.
+fn sort_live(tables: &mut [LiveTable]) {
+    tables.sort_by(|a, b| {
+        a.meta.level.cmp(&b.meta.level).then_with(|| {
+            if a.meta.level == 0 {
+                b.meta.number.cmp(&a.meta.number)
+            } else {
+                a.meta.smallest.cmp(&b.meta.smallest)
+            }
+        })
+    });
+}
+
+/// Delete leftovers of interrupted atomic writes (`*.tmp`).
+fn remove_temp_files(dir: &Path) -> Result<usize> {
+    let mut removed = 0;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".tmp") || name == MANIFEST_TMP_NAME {
+            fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Work out which tables are live: from the manifest if there is one,
+/// otherwise by adopting every `*.sst` file as level 0 and writing a manifest.
+fn load_version(
+    dir: &Path,
+    cache: &BlockCache,
+    stats: &mut Stats,
+) -> Result<(Manifest, Vec<LiveTable>)> {
+    let on_disk = list_sst_numbers(dir)?;
+    let mut tables = Vec::new();
+    let manifest = match Manifest::load(dir)? {
+        Some(mut manifest) => {
+            for meta in &manifest.tables {
+                let path = sst_path(dir, meta.number);
+                if !path.exists() {
+                    return Err(Error::corruption(format!(
+                        "manifest lists table {} but {} is missing",
+                        meta.number,
+                        path.display()
+                    )));
+                }
+                let table = Table::open_with(&path, meta.number, Some(cache.clone()))?;
+                tables.push(LiveTable {
+                    meta: meta.clone(),
+                    table,
+                });
+            }
+            for n in &on_disk {
+                if manifest.table(*n).is_none() {
+                    fs::remove_file(sst_path(dir, *n))?;
+                    stats.orphans_removed += 1;
+                }
+            }
+            if let Some(max) = on_disk.last() {
+                manifest.next_file_number = manifest.next_file_number.max(max + 1);
+            }
+            manifest
+        }
+        None => {
+            let mut manifest = Manifest::new();
+            for n in &on_disk {
+                let path = sst_path(dir, *n);
+                let table = Table::open_with(&path, *n, Some(cache.clone()))?;
+                let (Some(first), Some(last)) =
+                    (table.first_key()?, table.last_key().map(|k| k.to_vec()))
+                else {
+                    // An empty table carries no data; drop it rather than adopt it.
+                    fs::remove_file(&path)?;
+                    stats.orphans_removed += 1;
+                    continue;
+                };
+                let meta = TableMeta {
+                    number: *n,
+                    level: 0,
+                    file_size: table.file_size(),
+                    num_entries: table.num_entries(),
+                    smallest: first,
+                    largest: last,
+                };
+                manifest.tables.push(meta.clone());
+                tables.push(LiveTable { meta, table });
+            }
+            manifest.next_file_number = on_disk.last().map_or(1, |n| n + 1);
+            manifest.save(dir)?;
+            stats.migrated_manifest = true;
+            manifest
+        }
+    };
+    sort_live(&mut tables);
+    Ok((manifest, tables))
 }
