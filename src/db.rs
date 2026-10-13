@@ -54,6 +54,8 @@ pub struct Stats {
     pub compaction_entries_dropped: u64,
     /// Live tables at each level, starting from level 0.
     pub tables_per_level: Vec<usize>,
+    /// Logical clock: mutations applied since this handle was opened.
+    pub sequence: u64,
     /// Block cache lookups that were served from memory.
     pub cache_hits: u64,
     /// Block cache lookups that went to disk.
@@ -94,6 +96,7 @@ impl std::fmt::Display for Stats {
         writeln!(f, "compacted bytes:    {}", self.compaction_bytes_written)?;
         writeln!(f, "entries dropped:    {}", self.compaction_entries_dropped)?;
         writeln!(f, "tables per level:   {:?}", self.tables_per_level)?;
+        writeln!(f, "sequence:           {}", self.sequence)?;
         write!(
             f,
             "block cache:        {} hits, {} misses, {} bytes",
@@ -135,6 +138,8 @@ pub struct Db {
     tables: Vec<LiveTable>,
     cache: BlockCache,
     stats: Stats,
+    /// Counts every put and delete applied since open; snapshots record it.
+    sequence: u64,
     /// Held for the lifetime of the handle; released on drop.
     _lock: DirLock,
 }
@@ -193,6 +198,7 @@ impl Db {
             tables,
             cache,
             stats,
+            sequence: 0,
             _lock: lock,
         };
         if db.mem.approximate_size() >= db.options.memtable_bytes {
@@ -208,6 +214,13 @@ impl Db {
     /// The options this handle was opened with.
     pub fn options(&self) -> &Options {
         &self.options
+    }
+
+    /// The logical clock: how many puts and deletes this handle has applied.
+    /// It starts at zero on every open, so it orders operations within one
+    /// session, not across restarts.
+    pub fn sequence(&self) -> u64 {
+        self.sequence
     }
 
     /// Location of the current write-ahead log.
@@ -234,6 +247,7 @@ impl Db {
         })?;
         self.mem.put(key, value);
         self.stats.puts += 1;
+        self.sequence += 1;
         self.maybe_flush()
     }
 
@@ -243,6 +257,7 @@ impl Db {
         self.wal.append(&Record::Delete { key: key.to_vec() })?;
         self.mem.delete(key);
         self.stats.deletes += 1;
+        self.sequence += 1;
         self.maybe_flush()
     }
 
@@ -266,6 +281,7 @@ impl Db {
                     self.stats.deletes += 1;
                 }
             }
+            self.sequence += 1;
         }
         self.maybe_flush()
     }
@@ -420,6 +436,7 @@ impl Db {
         s.table_bytes = self.tables.iter().map(|t| t.table.file_size()).sum();
         s.table_entries = self.tables.iter().map(|t| t.table.num_entries()).sum();
         s.manifest_generation = self.manifest.generation;
+        s.sequence = self.sequence;
         let levels = self.manifest.max_level() as usize + 1;
         s.tables_per_level = (0..levels as u32)
             .map(|l| self.manifest.level_tables(l).len())
