@@ -20,6 +20,7 @@ use crate::lock::DirLock;
 use crate::manifest::{Manifest, TableMeta, VersionEdit, MANIFEST_TMP_NAME};
 use crate::memtable::{Entry, MemTable};
 use crate::options::Options;
+use crate::snapshot::Snapshot;
 use crate::sstable::{Table, TableBuilder};
 use crate::wal::{self, Record, Writer};
 
@@ -227,6 +228,12 @@ impl Db {
     /// session, not across restarts.
     pub fn sequence(&self) -> u64 {
         self.sequence
+    }
+
+    /// Freeze the current state for repeatable reads. Later writes, flushes
+    /// and compactions do not change what the snapshot sees.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot::new(Arc::clone(&self.mem), self.tables.clone(), self.sequence)
     }
 
     /// Location of the current write-ahead log.
