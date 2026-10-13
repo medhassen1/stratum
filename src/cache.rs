@@ -266,5 +266,28 @@ mod tests {
         assert_eq!(c.keys_by_recency(), vec!["d", "a", "c"]);
     }
 
+    #[test]
+    fn peek_does_not_refresh() {
+        let mut c = cache(2);
+        c.insert("a", 1, 1);
+        c.insert("b", 2, 1);
+        c.peek(&"a");
+        c.insert("c", 3, 1);
+        assert!(!c.contains(&"a"), "peek must not protect a from eviction");
+    }
+
+    #[test]
+    fn charges_are_respected_and_oversize_entries_rejected() {
+        let mut c = cache(10);
+        c.insert("big", 1, 6);
+        c.insert("mid", 2, 4);
+        assert_eq!(c.used(), 10);
+        assert_eq!(c.insert("new", 3, 5), 1, "evicts only big, freeing 6");
+        assert_eq!(c.keys_by_recency(), vec!["new", "mid"]);
+        assert_eq!(c.insert("huge", 4, 11), 0);
+        assert!(!c.contains(&"huge"));
+        assert_eq!(c.used(), 9);
+    }
+
     // @@CACHE_TESTS
 }
