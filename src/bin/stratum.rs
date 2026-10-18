@@ -12,6 +12,7 @@
 //! ```
 
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use stratum::client::Client;
@@ -35,6 +36,9 @@ commands:
                        [--from K] [--to K] [--prefix P] [--limit N] [--keys-only] [--reverse]
   import [file]        read key=value lines from a file or stdin
   export [file]        write key=value lines to a file or stdout
+  verify               check every checksum without opening the database; exits 4 if damaged
+  backup <dest>        write a consistent copy (hard-links tables where possible)
+  restore <src> <dest> copy a verified backup into a new directory; needs no --path
   serve                serve the database over TCP
                        [--addr HOST:PORT (default 127.0.0.1:7878)] [--max-connections N]
   client <command...>  send one command to a running server and print the reply
@@ -82,6 +86,14 @@ enum Command {
         full: bool,
     },
     Manifest,
+    Verify,
+    Backup {
+        dest: String,
+    },
+    Restore {
+        src: String,
+        dest: String,
+    },
     Import {
         file: Option<String>,
     },
@@ -232,6 +244,14 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         ["scan"] => Command::Scan(scan),
         ["compact"] => Command::Compact { full },
         ["manifest"] => Command::Manifest,
+        ["verify"] => Command::Verify,
+        ["backup", dest] => Command::Backup {
+            dest: dest.to_string(),
+        },
+        ["restore", src, dest] => Command::Restore {
+            src: src.to_string(),
+            dest: dest.to_string(),
+        },
         ["import"] => Command::Import { file: None },
         ["import", file] => Command::Import {
             file: Some(file.to_string()),
@@ -245,7 +265,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         [] => return Err("missing command".into()),
         [cmd, ..] => return Err(format!("unknown command or wrong arguments: {cmd}")),
     };
-    if matches!(command, Command::Help | Command::Version) {
+    if matches!(
+        command,
+        Command::Help | Command::Version | Command::Restore { .. }
+    ) {
         return Ok(Cli {
             path: String::new(),
             options,
@@ -271,6 +294,23 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
     }
     if let Command::Client { addr, args } = &cli.command {
         return run_client(addr, args);
+    }
+    if let Command::Restore { src, dest } = &cli.command {
+        let report = stratum::restore(Path::new(src), Path::new(dest))?;
+        println!(
+            "restored {} tables ({} bytes) to {dest}",
+            report.tables, report.bytes
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if cli.command == Command::Verify {
+        let report = stratum::verify_dir(&cli.path)?;
+        println!("{report}");
+        return Ok(if report.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(4)
+        });
     }
     if let Command::Serve {
         addr,
@@ -351,6 +391,14 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
                 writeln!(out, "ran {} compactions", db.compact()?)?;
             }
         }
+        Command::Backup { dest } => {
+            let r = db.backup(&dest)?;
+            writeln!(
+                out,
+                "backed up {} tables ({} linked, {} copied) and {} log bytes at sequence {} to {dest}",
+                r.tables, r.linked, r.copied, r.wal_bytes, r.sequence
+            )?;
+        }
         Command::Manifest => {
             let m = db.manifest();
             writeln!(out, "generation: {}", m.generation)?;
@@ -424,7 +472,12 @@ fn run(cli: Cli) -> Result<ExitCode, Error> {
                 None => out.write_all(text.as_bytes())?,
             }
         }
-        Command::Help | Command::Version | Command::Serve { .. } | Command::Client { .. } => {
+        Command::Help
+        | Command::Version
+        | Command::Serve { .. }
+        | Command::Client { .. }
+        | Command::Verify
+        | Command::Restore { .. } => {
             unreachable!()
         }
     }
@@ -678,6 +731,31 @@ mod tests {
         assert_eq!(cli.options.l0_compaction_trigger, 0);
         assert_eq!(cli.options.block_cache_bytes, 4096);
         assert!(parse_args(&args("-p d --cache-bytes lots stats")).is_err());
+    }
+
+    #[test]
+    fn parses_verify_backup_and_restore() {
+        assert_eq!(
+            parse_args(&args("-p d verify")).unwrap().command,
+            Command::Verify
+        );
+        assert_eq!(
+            parse_args(&args("-p d backup /tmp/b")).unwrap().command,
+            Command::Backup {
+                dest: "/tmp/b".into()
+            }
+        );
+        // restore reads from a backup directory, so it needs no --path.
+        assert_eq!(
+            parse_args(&args("restore /tmp/b /tmp/r")).unwrap().command,
+            Command::Restore {
+                src: "/tmp/b".into(),
+                dest: "/tmp/r".into()
+            }
+        );
+        assert!(parse_args(&args("verify")).is_err());
+        assert!(parse_args(&args("-p d backup")).is_err());
+        assert!(parse_args(&args("restore only-one")).is_err());
     }
 
     #[test]
