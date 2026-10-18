@@ -61,6 +61,11 @@ Entries are sorted by key, strictly increasing. Blocks target
 `bloom_bits_per_key` is zero. Probe positions are `h1 + i * h2 mod num_bits`
 with `h1 = FNV-1a(key)` and `h2` a mixed variant of `h1`, forced odd.
 
+From table version 2 the block ends with a masked CRC-32C (`crc:u32`) over the
+bytes before it. Without it a flipped bit could clear a filter bit and make
+`get` report a present key as absent, so the crash sweep tests insist on it.
+Version 1 tables, which have no trailer, are still read.
+
 ### Index block
 
 ```
@@ -77,7 +82,9 @@ index_offset:u64 index_len:u64 bloom_offset:u64 bloom_len:u64
 num_entries:u64 version:u32 magic:u32
 ```
 
-`magic` is `0x53545241` ("STRA"); `version` is 1.
+`magic` is `0x53545241` ("STRA"). `version` is 2 for tables written by this
+release (checksummed bloom block) and 1 for older ones. `num_entries` is
+informational and is cross-checked by `stratum verify`.
 
 ## Manifest (`MANIFEST`)
 
