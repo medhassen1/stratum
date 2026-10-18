@@ -302,6 +302,55 @@ mod tests {
     }
 
     #[test]
+    fn reads_version_one_tables_without_a_bloom_checksum() {
+        use super::footer::{Footer, FOOTER_LEN};
+
+        let path = temp_file("v1");
+        build(&path, 100, TableOptions::default());
+        let bytes = fs::read(&path).unwrap();
+        let footer = Footer::decode(&bytes[bytes.len() - FOOTER_LEN..]).unwrap();
+        assert_eq!(footer.version, 2);
+
+        // Rebuild the file the way version 1 wrote it: no CRC on the bloom block.
+        let bloom_end = (footer.bloom_offset + footer.bloom_len) as usize;
+        let mut v1 = bytes[..bloom_end - 4].to_vec();
+        let index_offset = v1.len() as u64;
+        v1.extend_from_slice(&bytes[footer.index_offset as usize..][..footer.index_len as usize]);
+        let old = Footer {
+            index_offset,
+            bloom_len: footer.bloom_len - 4,
+            version: 1,
+            ..footer
+        };
+        let mut tail = Vec::new();
+        old.encode(&mut tail);
+        v1.extend_from_slice(&tail);
+        fs::write(&path, v1).unwrap();
+
+        let t = Table::open(&path).unwrap();
+        assert_eq!(
+            t.get(b"key-000042").unwrap(),
+            Some(Entry::Value(b"value-42".to_vec()))
+        );
+        assert_eq!(t.get(b"key-000043").unwrap(), Some(Entry::Tombstone));
+        assert!(t.may_contain(b"key-000010"));
+    }
+
+    #[test]
+    fn damaged_bloom_block_is_reported_when_opening() {
+        use super::footer::{Footer, FOOTER_LEN};
+
+        let path = temp_file("badbloom");
+        build(&path, 100, TableOptions::default());
+        let mut bytes = fs::read(&path).unwrap();
+        let footer = Footer::decode(&bytes[bytes.len() - FOOTER_LEN..]).unwrap();
+        let mid = footer.bloom_offset as usize + footer.bloom_len as usize / 2;
+        bytes[mid] ^= 0x01;
+        fs::write(&path, bytes).unwrap();
+        assert!(Table::open(&path).unwrap_err().is_corruption());
+    }
+
+    #[test]
     fn empty_table() {
         let path = temp_file("empty");
         let summary = TableBuilder::create(&path, TableOptions::default())
