@@ -337,6 +337,27 @@ mod tests {
     }
 
     #[test]
+    fn absurd_entry_count_in_the_footer_does_not_drive_allocation() {
+        use super::footer::{Footer, FOOTER_LEN};
+
+        let path = temp_file("hugecount");
+        build(&path, 30, TableOptions::default());
+        let mut bytes = fs::read(&path).unwrap();
+        let at = bytes.len() - FOOTER_LEN;
+        let mut footer = Footer::decode(&bytes[at..]).unwrap();
+        footer.num_entries = u64::MAX / 2;
+        let mut tail = Vec::new();
+        footer.encode(&mut tail);
+        bytes[at..].copy_from_slice(&tail);
+        fs::write(&path, bytes).unwrap();
+
+        let mut t = Table::open(&path).unwrap();
+        // The scan must neither abort on a terabyte allocation nor trust the count.
+        assert_eq!(t.scan().unwrap().len(), 30);
+        assert_eq!(t.num_entries(), u64::MAX / 2);
+    }
+
+    #[test]
     fn damaged_bloom_block_is_reported_when_opening() {
         use super::footer::{Footer, FOOTER_LEN};
 
