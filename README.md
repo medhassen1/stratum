@@ -68,6 +68,15 @@ stratum --path ./data manifest
 stratum --path ./data stats
 ```
 
+Serve a database over TCP and talk to it (see `docs/PROTOCOL.md`):
+
+```bash
+stratum --path ./data serve --addr 127.0.0.1:7878 &
+stratum client --addr 127.0.0.1:7878 set greeting hello
+stratum client --addr 127.0.0.1:7878 get greeting
+printf 'PING\r\n' | nc 127.0.0.1 7878     # plain RESP works too
+```
+
 Add `--sync` to fsync after every write, `--memtable-bytes N` to change the
 flush threshold, `--cache-bytes N` to size the block cache and
 `--no-compaction` to stop flushes from compacting automatically.
