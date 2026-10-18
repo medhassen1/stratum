@@ -95,6 +95,12 @@ impl Rng {
         self.next() % n.max(1)
     }
 
+    /// Random bytes of a random length below `max`.
+    pub fn junk(&mut self, max: u64) -> Vec<u8> {
+        let len = self.below(max) as usize;
+        self.bytes(len)
+    }
+
     pub fn bytes(&mut self, len: usize) -> Vec<u8> {
         (0..len).map(|_| self.next() as u8).collect()
     }
