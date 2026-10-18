@@ -76,7 +76,11 @@ impl Table {
 
         let bloom = if footer.bloom_len > 0 {
             let bytes = read_exact_at(&file, footer.bloom_offset, footer.bloom_len as usize)?;
-            Some(BloomFilter::decode(&bytes)?)
+            Some(if footer.version >= 2 {
+                BloomFilter::decode_checked(&bytes)?
+            } else {
+                BloomFilter::decode(&bytes)?
+            })
         } else {
             None
         };

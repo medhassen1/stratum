@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use super::block::BlockBuilder;
-use super::footer::Footer;
+use super::footer::{Footer, VERSION};
 use super::index::Index;
 use crate::bloom::BloomFilter;
 use crate::error::{Error, Result};
@@ -133,7 +133,7 @@ impl TableBuilder {
             for k in &self.keys {
                 bloom.insert(k);
             }
-            bloom.encode(&mut bloom_bytes);
+            bloom.encode_checked(&mut bloom_bytes);
         }
         self.file.write_all(&bloom_bytes)?;
         self.offset += bloom_bytes.len() as u64;
@@ -149,6 +149,7 @@ impl TableBuilder {
             bloom_offset,
             bloom_len: bloom_bytes.len() as u64,
             num_entries: self.num_entries,
+            version: VERSION,
         };
         let mut footer_bytes = Vec::new();
         footer.encode(&mut footer_bytes);

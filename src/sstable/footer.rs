@@ -10,7 +10,11 @@ use crate::error::{Error, Result};
 
 pub const FOOTER_LEN: usize = 8 * 5 + 4 + 4;
 pub const MAGIC: u32 = 0x5354_5241; // "STRA"
-pub const VERSION: u32 = 1;
+/// Version written by this build. Version 1 tables (bloom block without a
+/// checksum) are still readable.
+pub const VERSION: u32 = 2;
+/// Oldest version this build can read.
+pub const MIN_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Footer {
@@ -19,6 +23,8 @@ pub struct Footer {
     pub bloom_offset: u64,
     pub bloom_len: u64,
     pub num_entries: u64,
+    /// Format version: 2 and later checksum the bloom block.
+    pub version: u32,
 }
 
 impl Footer {
@@ -28,7 +34,7 @@ impl Footer {
         put_u64(out, self.bloom_offset);
         put_u64(out, self.bloom_len);
         put_u64(out, self.num_entries);
-        put_u32(out, VERSION);
+        put_u32(out, self.version);
         put_u32(out, MAGIC);
     }
 
@@ -39,24 +45,29 @@ impl Footer {
             )));
         }
         let mut r = Reader::new(bytes);
-        let footer = Footer {
-            index_offset: r.u64()?,
-            index_len: r.u64()?,
-            bloom_offset: r.u64()?,
-            bloom_len: r.u64()?,
-            num_entries: r.u64()?,
-        };
+        let index_offset = r.u64()?;
+        let index_len = r.u64()?;
+        let bloom_offset = r.u64()?;
+        let bloom_len = r.u64()?;
+        let num_entries = r.u64()?;
         let version = r.u32()?;
         let magic = r.u32()?;
         if magic != MAGIC {
             return Err(Error::corruption("bad sstable magic"));
         }
-        if version != VERSION {
+        if !(MIN_VERSION..=VERSION).contains(&version) {
             return Err(Error::corruption(format!(
                 "unsupported sstable version {version}"
             )));
         }
-        Ok(footer)
+        Ok(Footer {
+            index_offset,
+            index_len,
+            bloom_offset,
+            bloom_len,
+            num_entries,
+            version,
+        })
     }
 
     /// Check the sections lie inside a file of `file_len` bytes.
@@ -85,6 +96,7 @@ mod tests {
             bloom_offset: 120,
             bloom_len: 30,
             num_entries: 7,
+            version: VERSION,
         };
         let mut buf = Vec::new();
         f.encode(&mut buf);
@@ -100,6 +112,7 @@ mod tests {
             bloom_offset: 0,
             bloom_len: 0,
             num_entries: 0,
+            version: VERSION,
         };
         let mut buf = Vec::new();
         f.encode(&mut buf);
@@ -113,6 +126,25 @@ mod tests {
     }
 
     #[test]
+    fn reads_version_one_and_rejects_neighbours() {
+        let f = Footer {
+            index_offset: 1,
+            index_len: 2,
+            bloom_offset: 3,
+            bloom_len: 4,
+            num_entries: 5,
+            version: 1,
+        };
+        let mut buf = Vec::new();
+        f.encode(&mut buf);
+        assert_eq!(Footer::decode(&buf).unwrap().version, 1);
+        for bad in [0u8, 3] {
+            buf[FOOTER_LEN - 8] = bad;
+            assert!(Footer::decode(&buf).unwrap_err().is_corruption(), "{bad}");
+        }
+    }
+
+    #[test]
     fn validates_ranges() {
         let f = Footer {
             index_offset: 100,
@@ -120,6 +152,7 @@ mod tests {
             bloom_offset: 120,
             bloom_len: 30,
             num_entries: 1,
+            version: VERSION,
         };
         assert!(f.validate(150 + FOOTER_LEN as u64).is_ok());
         assert!(f.validate(149 + FOOTER_LEN as u64).is_err());
