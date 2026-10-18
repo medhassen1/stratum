@@ -63,6 +63,7 @@ pub mod server;
 pub mod shared;
 pub mod snapshot;
 pub mod sstable;
+pub mod verify;
 pub mod wal;
 
 pub use batch::WriteBatch;
@@ -74,4 +75,5 @@ pub use options::Options;
 pub use server::{Server, ServerConfig, ServerHandle, ServerStats};
 pub use shared::SharedDb;
 pub use snapshot::Snapshot;
+pub use verify::{verify_dir, VerifyReport};
 pub use wal::SyncMode;
