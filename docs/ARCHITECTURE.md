@@ -99,9 +99,45 @@ and reported in `Stats::recovered_truncated`; damage anywhere else is a
   recorded in the manifest.
 - Every on-disk structure that can be read independently carries a checksum.
 
+## Concurrency
+
+`Db` is single-threaded behind `&mut self`. `SharedDb` wraps it in an
+`Arc<RwLock<Db>>`: reads run in parallel, writes take the lock briefly. One
+background worker thread owns maintenance so foreground calls never pay for it:
+
+- **Flush** runs under the write lock, because the WAL must be reset in step
+  with the memtable.
+- **Compaction** is planned and installed under the lock, but the expensive
+  merge in between runs with no lock held, so reads and writes continue.
+- A failed background task is remembered; writes are refused until
+  `clear_background_error` is called. Reads keep working.
+
+Dropping the last clone of a `SharedDb` stops and joins the worker.
+
+## Snapshots
+
+Every write carries a sequence number (`SharedDb::sequence`). A `Snapshot`
+captures the structure of the database, not its data: an `Arc` of the
+memtable plus a handle to every live table.
+
+- The memtable is copy-on-write. A writer that finds a snapshot holding it
+  clones it first, so the snapshot's copy never changes.
+- Tables are immutable, and a table handle keeps its file open, so compaction
+  deleting a file does not invalidate a snapshot that already holds it.
+
+The retention rule follows: a version stays readable exactly as long as a
+snapshot holds the table or memtable it lives in. Compaction never needs to
+know about snapshots, and disk space returns when the last snapshot using a
+file is dropped.
+
+## Server
+
+`Server` accepts TCP connections and runs one thread per connection (capped by
+`max_connections`). Each request is parsed by `protocol`, executed by
+`commands` against a `SharedDb`, and answered in order, so pipelining works.
+`MGET` and `SCAN` run against one snapshot each. See `docs/PROTOCOL.md`.
+
 ## What is deliberately missing (see the roadmap)
 
-Concurrency (`Db` is single-threaded behind `&mut self`), snapshots with
-sequence numbers, and background compaction threads. The shared state is
-already `Arc`-based and the cache is behind a mutex so those can be added
-without changing the on-disk format.
+Streaming reverse scans (they buffer the range), authentication on the server,
+and async I/O. Day 4 adds crash-injection tests, backup and metrics.
