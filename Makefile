@@ -1,4 +1,4 @@
-.PHONY: build release test lint fmt fmt-check doc check clean examples
+.PHONY: bench build release test lint fmt fmt-check doc check clean examples
 
 build:
 	cargo build
@@ -29,3 +29,7 @@ check: fmt-check lint test
 
 clean:
 	cargo clean
+
+bench:
+	mkdir -p target/bench-data
+	cargo run --release --example bench -- --dir target/bench-data
