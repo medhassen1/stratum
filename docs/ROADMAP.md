@@ -21,10 +21,10 @@
 - [x] Crash-shaped recovery tests and model tests covering scans and compaction
 
 ## Day 3 — Concurrency and server
-- [ ] Thread-safe `Db` with background flush and compaction threads
-- [ ] Snapshots and MVCC sequence numbers
-- [ ] TCP server speaking a small RESP-like protocol
-- [ ] Client library
+- [x] Thread-safe `Db` with background flush and compaction threads
+- [x] Snapshots and MVCC sequence numbers
+- [x] TCP server speaking a small RESP-like protocol
+- [x] Client library
 
 ## Day 4 — Durability and operations
 - [ ] Crash-injection tests for the WAL and manifest
