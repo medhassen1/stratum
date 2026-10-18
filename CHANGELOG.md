@@ -29,3 +29,11 @@
 - Threaded TCP `Server` with connection limit and graceful shutdown; blocking `Client` library.
 - CLI: `serve --addr`, `client <command>`.
 - Stress tests with per-thread models, snapshot isolation tests, server and client end-to-end tests, `server_client` example.
+- Crash-injection sweeps: the log, manifest and a table are truncated and bit-flipped at every offset; recovery must yield a real prefix of history or a corruption error.
+- SSTable format version 2: the bloom block carries a CRC. The sweeps found that a flipped bloom bit made `get` report a stored key as absent. Version 1 tables are still read.
+- `Table::scan` no longer pre-allocates from the footer's unchecksummed entry count; a mutation fuzz test found a flipped bit asking for terabytes.
+- `verify_dir` / `stratum verify`: offline checksum and consistency check of manifest, tables and log; exit status 4 when damaged.
+- `Db::backup`, `SharedDb::backup`, `restore`; CLI `backup` and `restore`. Hard-linked, atomic, verified.
+- Metrics: lock-free latency histograms, flush and compaction byte counters, write amplification and cache hit rate in `Stats` and the server `STATS`.
+- `Tracer` hook (`Options::tracer`, `--trace`) with collecting and stderr tracers.
+- Seeded mutation fuzz tests for varints, bloom filters, the log, manifest, protocol parsers, tables and `verify`.
