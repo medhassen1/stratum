@@ -185,3 +185,66 @@ fn manifest_and_compact_commands() {
     assert!(out.contains("compactions:"), "{out}");
     assert!(out.contains("block cache:"), "{out}");
 }
+
+#[test]
+fn backup_verify_restore_round_trip() {
+    let dir = temp_dir("cli-backup");
+    stratum(&dir, &["put", "a", "1"]);
+    stratum(&dir, &["put", "b", "2"]);
+    stratum(&dir, &["flush"]);
+    stratum(&dir, &["put", "c", "3"]);
+
+    let (code, out, _) = stratum(&dir, &["verify"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("tables checked:  1") && out.trim_end().ends_with("ok"),
+        "{out}"
+    );
+
+    let backup = dir.join("backups").join("one");
+    let (code, out, err) = stratum(&dir, &["backup", backup.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("backed up 1 tables"), "{out}");
+    assert_eq!(stratum(&backup, &["verify"]).0, 0);
+
+    let restored = temp_dir("cli-restored").join("r");
+    let out = Command::new(env!("CARGO_BIN_EXE_stratum"))
+        .args([
+            "restore",
+            backup.to_str().unwrap(),
+            restored.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stratum(&restored, &["dump"]).1, "a=1\nb=2\nc=3\n");
+
+    // A second restore onto the same target must refuse.
+    let again = Command::new(env!("CARGO_BIN_EXE_stratum"))
+        .args([
+            "restore",
+            backup.to_str().unwrap(),
+            restored.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(3));
+}
+
+#[test]
+fn verify_reports_damage_with_exit_code_four() {
+    let dir = temp_dir("cli-verify-bad");
+    stratum(&dir, &["put", "a", "1"]);
+    stratum(&dir, &["flush"]);
+    let table = dir.join("000001.sst");
+    let mut bytes = std::fs::read(&table).unwrap();
+    bytes[2] ^= 0xFF;
+    std::fs::write(&table, bytes).unwrap();
+    let (code, out, _) = stratum(&dir, &["verify"]);
+    assert_eq!(code, 4, "{out}");
+    assert!(out.contains("ERROR") && out.contains("CORRUPT"), "{out}");
+}
