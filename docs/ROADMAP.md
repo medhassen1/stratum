@@ -27,10 +27,10 @@
 - [x] Client library
 
 ## Day 4 — Durability and operations
-- [ ] Crash-injection tests for the WAL and manifest
-- [ ] Backup and restore
-- [ ] Metrics and tracing hooks
-- [ ] Fuzz tests for the encoders and SSTable reader
+- [x] Crash-injection tests for the WAL and manifest
+- [x] Backup and restore
+- [x] Metrics and tracing hooks
+- [x] Fuzz tests for the encoders and SSTable reader
 
 ## Day 5 — Release
 - [ ] Benchmarks against a baseline
