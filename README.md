@@ -68,6 +68,15 @@ stratum --path ./data manifest
 stratum --path ./data stats
 ```
 
+Check, back up and restore (see `docs/OPERATIONS.md`):
+
+```bash
+stratum --path ./data verify                 # exit 4 if any checksum fails
+stratum --path ./data backup /backups/today  # consistent, hard-linked
+stratum restore /backups/today ./data-copy   # verified, independent copy
+stratum --path ./data --trace flush          # engine events on stderr
+```
+
 Serve a database over TCP and talk to it (see `docs/PROTOCOL.md`):
 
 ```bash
