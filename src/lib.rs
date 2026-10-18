@@ -42,6 +42,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
+pub mod backup;
 pub mod batch;
 pub mod bloom;
 pub mod cache;
@@ -66,6 +67,7 @@ pub mod sstable;
 pub mod verify;
 pub mod wal;
 
+pub use backup::{restore, BackupReport, RestoreReport};
 pub use batch::WriteBatch;
 pub use db::{CompactionReport, Db, Stats, TableInfo};
 pub use error::{Error, Result};
