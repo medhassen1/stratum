@@ -149,7 +149,10 @@ impl Table {
     /// block at a time.
     pub fn scan(&mut self) -> Result<Vec<(Vec<u8>, Entry)>> {
         let handles: Vec<BlockHandle> = self.inner.index.handles().to_vec();
-        let mut out = Vec::with_capacity(self.inner.footer.num_entries as usize);
+        // The footer's entry count is not checksummed, so treat it as a hint only:
+        // every entry takes at least 3 bytes on disk, which bounds a sane value.
+        let hint = self.inner.footer.num_entries.min(self.file_size / 3) as usize;
+        let mut out = Vec::with_capacity(hint);
         for h in &handles {
             let block = self.read_block(h)?;
             for item in block.iter() {
