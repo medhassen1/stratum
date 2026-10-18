@@ -86,6 +86,29 @@ impl BloomFilter {
         out.extend_from_slice(&self.bits);
     }
 
+    /// Like [`encode`](Self::encode) but followed by a masked CRC-32C of the
+    /// encoded bytes, so damage to the filter is detected rather than turning
+    /// into false negatives.
+    pub fn encode_checked(&self, out: &mut Vec<u8>) {
+        let start = out.len();
+        self.encode(out);
+        let crc = crate::checksum::masked_crc32c(&out[start..]);
+        crate::encoding::put_u32(out, crc);
+    }
+
+    /// Inverse of [`encode_checked`](Self::encode_checked).
+    pub fn decode_checked(data: &[u8]) -> Result<Self> {
+        if data.len() < 4 {
+            return Err(Error::corruption("bloom block shorter than its checksum"));
+        }
+        let (body, trailer) = data.split_at(data.len() - 4);
+        let stored = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+        if crate::checksum::unmask(stored) != crate::checksum::crc32c(body) {
+            return Err(Error::corruption("bloom block checksum mismatch"));
+        }
+        Self::decode(body)
+    }
+
     pub fn decode(data: &[u8]) -> Result<Self> {
         let mut r = Reader::new(data);
         let hashes = r.varint()? as u32;
@@ -156,6 +179,25 @@ mod tests {
         let g = BloomFilter::decode(&buf).unwrap();
         assert_eq!(f, g);
         assert!(g.may_contain(b"stratum"));
+    }
+
+    #[test]
+    fn checked_encoding_detects_every_single_bit_flip() {
+        let mut f = BloomFilter::with_capacity(20, 10);
+        for k in ["a", "b", "c"] {
+            f.insert(k.as_bytes());
+        }
+        let mut buf = Vec::new();
+        f.encode_checked(&mut buf);
+        assert_eq!(BloomFilter::decode_checked(&buf).unwrap(), f);
+        for byte in 0..buf.len() {
+            for bit in 0..8 {
+                let mut bad = buf.clone();
+                bad[byte] ^= 1 << bit;
+                assert!(BloomFilter::decode_checked(&bad).is_err(), "{byte}/{bit}");
+            }
+        }
+        assert!(BloomFilter::decode_checked(&buf[..2]).is_err());
     }
 
     #[test]
