@@ -9,6 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::batch::WriteBatch;
 use crate::cache::{BlockCache, CacheStats};
@@ -19,9 +20,11 @@ use crate::iter::{source_from_vec, MergeIter, Scan, Source};
 use crate::lock::DirLock;
 use crate::manifest::{Manifest, TableMeta, VersionEdit, MANIFEST_TMP_NAME};
 use crate::memtable::{Entry, MemTable};
+use crate::metrics::{Metrics, MetricsSnapshot};
 use crate::options::Options;
 use crate::snapshot::Snapshot;
 use crate::sstable::{Table, TableBuilder, TableOptions};
+use crate::trace::Event;
 use crate::wal::{self, Record, Writer};
 
 /// Counters exposed through [`Db::stats`].
@@ -69,6 +72,8 @@ pub struct Stats {
     pub cache_misses: u64,
     /// Bytes of decoded blocks currently cached.
     pub cache_bytes: usize,
+    /// Latency histograms and I/O counters; see [`crate::metrics`].
+    pub metrics: MetricsSnapshot,
 }
 
 /// Description of one live SSTable, for tooling.
@@ -109,11 +114,32 @@ impl std::fmt::Display for Stats {
             "background work:    {} flushes, {} compactions",
             self.background_flushes, self.background_compactions
         )?;
-        write!(
+        let lookups = self.cache_hits + self.cache_misses;
+        let hit_rate = if lookups == 0 {
+            0.0
+        } else {
+            self.cache_hits as f64 * 100.0 / lookups as f64
+        };
+        writeln!(
             f,
-            "block cache:        {} hits, {} misses, {} bytes",
+            "block cache:        {} hits, {} misses ({hit_rate:.1}% hit rate), {} bytes",
             self.cache_hits, self.cache_misses, self.cache_bytes
-        )
+        )?;
+        let m = &self.metrics;
+        writeln!(f, "put latency:        {}", m.put)?;
+        writeln!(f, "get latency:        {}", m.get)?;
+        writeln!(f, "delete latency:     {}", m.delete)?;
+        writeln!(f, "batch latency:      {}", m.write_batch)?;
+        writeln!(f, "flush latency:      {}", m.flush)?;
+        writeln!(f, "compaction latency: {}", m.compaction)?;
+        writeln!(f, "bytes flushed:      {}", m.bytes_flushed)?;
+        writeln!(f, "compaction read:    {} bytes", m.compaction_bytes_read)?;
+        writeln!(
+            f,
+            "compaction written: {} bytes",
+            m.compaction_bytes_written
+        )?;
+        write!(f, "write amplification:{:>6.2}", m.write_amplification())
     }
 }
 
@@ -157,6 +183,8 @@ pub(crate) struct CompactionJob {
     tables: Vec<Table>,
     drop_tombstones: bool,
     ctx: MergeContext,
+    /// When planning finished, so the whole job's duration can be reported.
+    started: Instant,
 }
 
 /// The files a job produced, ready to be installed.
@@ -248,6 +276,7 @@ pub struct Db {
     stats: Stats,
     /// Point lookups served; atomic so reads need only a shared reference.
     gets: AtomicU64,
+    metrics: Arc<Metrics>,
     /// Counts every put and delete applied since open; snapshots record it.
     sequence: u64,
     /// When set, a background worker owns flushing and compaction: writes
@@ -314,10 +343,18 @@ impl Db {
             cache,
             stats,
             gets: AtomicU64::new(0),
+            metrics: Arc::new(Metrics::default()),
             sequence: 0,
             background: false,
             _lock: lock,
         };
+        db.emit(Event::Opened {
+            path: db.dir.clone(),
+            tables: db.tables.len(),
+            recovered_records: db.stats.recovered_records,
+            torn_wal: db.stats.recovered_truncated,
+            orphans_removed: db.stats.orphans_removed,
+        });
         if db.mem.approximate_size() >= db.options.memtable_bytes {
             db.flush()?;
         }
@@ -386,6 +423,7 @@ impl Db {
 
     /// Store `value` under `key`, replacing any previous value.
     pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+        let started = Instant::now();
         Self::check_key(key)?;
         self.wal.append(&Record::Put {
             key: key.to_vec(),
@@ -394,17 +432,22 @@ impl Db {
         self.mem_mut().put(key, value);
         self.stats.puts += 1;
         self.sequence += 1;
-        self.maybe_flush()
+        let result = self.maybe_flush();
+        self.metrics.put.record(started.elapsed());
+        result
     }
 
     /// Remove `key`. Deleting an absent key is not an error.
     pub fn delete(&mut self, key: &[u8]) -> Result<()> {
+        let started = Instant::now();
         Self::check_key(key)?;
         self.wal.append(&Record::Delete { key: key.to_vec() })?;
         self.mem_mut().delete(key);
         self.stats.deletes += 1;
         self.sequence += 1;
-        self.maybe_flush()
+        let result = self.maybe_flush();
+        self.metrics.delete.record(started.elapsed());
+        result
     }
 
     /// Apply every operation in `batch` atomically with respect to crashes.
@@ -412,6 +455,7 @@ impl Db {
         if batch.is_empty() {
             return Ok(());
         }
+        let started = Instant::now();
         for record in batch.records() {
             Self::check_key(record.key())?;
         }
@@ -429,7 +473,9 @@ impl Db {
             }
             self.sequence += 1;
         }
-        self.maybe_flush()
+        let result = self.maybe_flush();
+        self.metrics.write_batch.record(started.elapsed());
+        result
     }
 
     fn mem_mut(&mut self) -> &mut MemTable {
@@ -439,8 +485,11 @@ impl Db {
     /// Fetch the current value for `key`.
     pub fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         Self::check_key(key)?;
+        let started = Instant::now();
         self.gets.fetch_add(1, Ordering::Relaxed);
-        lookup(&self.mem, &self.tables, key)
+        let found = lookup(&self.mem, &self.tables, key);
+        self.metrics.get.record(started.elapsed());
+        found
     }
 
     /// True if `key` currently has a value.
@@ -461,6 +510,7 @@ impl Db {
         if self.mem.is_empty() {
             return Ok(());
         }
+        let started = Instant::now();
         let number = self.alloc_file_number();
         let path = sst_path(&self.dir, number);
         let mut builder = TableBuilder::create(&path, self.options.table.clone())?;
@@ -495,6 +545,15 @@ impl Db {
         self.mem = Arc::new(MemTable::new());
         self.reset_wal()?;
         self.stats.flushes += 1;
+        let elapsed = started.elapsed();
+        self.metrics.flush.record(elapsed);
+        Metrics::add(&self.metrics.bytes_flushed, summary.file_size);
+        self.emit(Event::Flushed {
+            table: number,
+            entries: summary.num_entries,
+            bytes: summary.file_size,
+            micros: elapsed.as_micros() as u64,
+        });
         if !self.background {
             self.maybe_compact()?;
         }
@@ -544,7 +603,13 @@ impl Db {
     /// [`crate::backup`].
     pub fn backup(&mut self, dest: impl AsRef<Path>) -> Result<crate::backup::BackupReport> {
         self.wal.sync()?;
-        crate::backup::create(&self.dir, &self.manifest, self.sequence, dest.as_ref())
+        let report =
+            crate::backup::create(&self.dir, &self.manifest, self.sequence, dest.as_ref())?;
+        self.emit(Event::BackedUp {
+            dest: dest.as_ref().to_path_buf(),
+            tables: report.tables,
+        });
+        Ok(report)
     }
 
     /// Force buffered log writes to disk regardless of the configured sync mode.
@@ -607,7 +672,20 @@ impl Db {
         s.cache_hits = cache.hits;
         s.cache_misses = cache.misses;
         s.cache_bytes = cache.used_bytes;
+        s.metrics = self.metrics.snapshot();
         s
+    }
+
+    /// Tell the installed tracer, if any, about `event`.
+    pub(crate) fn emit(&self, event: Event) {
+        if let Some(tracer) = &self.options.tracer {
+            tracer.event(&event);
+        }
+    }
+
+    /// The live metrics, shared with background threads.
+    pub fn metrics(&self) -> Arc<Metrics> {
+        Arc::clone(&self.metrics)
     }
 
     /// Iterate live entries with `start <= key < end` in key order. `None`
@@ -701,6 +779,7 @@ impl Db {
             tables,
             drop_tombstones,
             ctx: self.merge_context(),
+            started: Instant::now(),
         })
     }
 
@@ -789,6 +868,19 @@ impl Db {
         self.stats.compactions += 1;
         self.stats.compaction_bytes_written += report.bytes_out;
         self.stats.compaction_entries_dropped += report.entries_in - report.entries_out;
+        let elapsed = job.started.elapsed();
+        self.metrics.compaction.record(elapsed);
+        Metrics::add(&self.metrics.compaction_bytes_read, report.bytes_in);
+        Metrics::add(&self.metrics.compaction_bytes_written, report.bytes_out);
+        self.emit(Event::Compacted {
+            input_level: report.input_level,
+            output_level: report.output_level,
+            tables_in: report.tables_in,
+            tables_out: report.tables_out,
+            bytes_in: report.bytes_in,
+            bytes_out: report.bytes_out,
+            micros: elapsed.as_micros() as u64,
+        });
         Ok(report)
     }
 
