@@ -81,6 +81,11 @@ impl Core {
     }
 
     fn record_error(&self, err: Error) {
+        if let Ok(db) = self.db.try_read() {
+            db.emit(crate::trace::Event::BackgroundFailed {
+                message: err.to_string(),
+            });
+        }
         let mut slot = lock(&self.error);
         if slot.is_none() {
             *slot = Some(err.to_string());
