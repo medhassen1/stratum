@@ -538,6 +538,15 @@ impl Db {
         self.wal.flush()
     }
 
+    /// Write a consistent copy of the database to `dest`, which must not exist
+    /// or be an empty directory. Tables are hard-linked where possible, so a
+    /// backup is cheap and the result opens like any database. See
+    /// [`crate::backup`].
+    pub fn backup(&mut self, dest: impl AsRef<Path>) -> Result<crate::backup::BackupReport> {
+        self.wal.sync()?;
+        crate::backup::create(&self.dir, &self.manifest, self.sequence, dest.as_ref())
+    }
+
     /// Force buffered log writes to disk regardless of the configured sync mode.
     pub fn sync(&mut self) -> Result<()> {
         self.wal.sync()

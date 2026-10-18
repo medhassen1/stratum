@@ -346,6 +346,13 @@ impl SharedDb {
         write(&self.core.db).compact_all()
     }
 
+    /// Back the database up to `dest` without stopping readers. Writers and
+    /// background maintenance wait until the copy has been taken.
+    pub fn backup(&self, dest: impl AsRef<Path>) -> Result<crate::backup::BackupReport> {
+        let _guard = lock(&self.core.maintenance);
+        write(&self.core.db).backup(dest)
+    }
+
     /// Counters and sizes, including the background worker's.
     pub fn stats(&self) -> Stats {
         read(&self.core.db).stats()
