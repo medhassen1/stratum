@@ -43,6 +43,7 @@ commands:
                        [--addr HOST:PORT (default 127.0.0.1:7878)] [--max-connections N]
   client <command...>  send one command to a running server and print the reply
                        [--addr HOST:PORT]; needs no --path, e.g. client set k v
+  --trace              print flushes, compactions and recovery to stderr (any command)
   help                 show this message
   version              print the crate version";
 
@@ -176,6 +177,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             }
             "--full" => full = true,
             "--no-compaction" => options = options.l0_compaction_trigger(0),
+            "--trace" => options = options.tracer(std::sync::Arc::new(stratum::StderrTracer)),
             "--cache-bytes" => {
                 i += 1;
                 let raw = args.get(i).ok_or("--cache-bytes needs a value")?;
@@ -756,6 +758,20 @@ mod tests {
         assert!(parse_args(&args("verify")).is_err());
         assert!(parse_args(&args("-p d backup")).is_err());
         assert!(parse_args(&args("restore only-one")).is_err());
+    }
+
+    #[test]
+    fn trace_flag_installs_a_tracer() {
+        assert!(parse_args(&args("-p d stats"))
+            .unwrap()
+            .options
+            .tracer
+            .is_none());
+        assert!(parse_args(&args("-p d --trace stats"))
+            .unwrap()
+            .options
+            .tracer
+            .is_some());
     }
 
     #[test]

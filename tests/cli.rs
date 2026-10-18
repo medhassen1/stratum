@@ -248,3 +248,22 @@ fn verify_reports_damage_with_exit_code_four() {
     assert_eq!(code, 4, "{out}");
     assert!(out.contains("ERROR") && out.contains("CORRUPT"), "{out}");
 }
+
+#[test]
+fn trace_flag_reports_recovery_and_flushes_on_stderr() {
+    let dir = temp_dir("cli-trace");
+    stratum(&dir, &["put", "a", "1"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_stratum"))
+        .args(["--path", dir.to_str().unwrap(), "--trace", "flush"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("stratum: opened") && err.contains("recovered 1 records"),
+        "{err}"
+    );
+    assert!(err.contains("stratum: flushed table 1"), "{err}");
+    let (_, stats, _) = stratum(&dir, &["stats"]);
+    assert!(stats.contains("write amplification:"), "{stats}");
+}
