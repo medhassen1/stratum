@@ -22,3 +22,10 @@
 ### Changed
 - Table state is shared behind an `Arc`; reads use `pread` instead of seeking.
 - `TableInfo` reports the table number and level; `Stats` reports compaction, cache and manifest counters.
+- `SharedDb`: a cloneable, thread-safe handle with a background worker for flushes and compactions; the merge phase runs without holding the lock; background failures stop writes until cleared.
+- Sequence numbers and `Snapshot`: consistent point-in-time reads that survive later writes, deletes and compactions.
+- Atomic multi-key reads (`multi_get`) and multi-key deletes on `SharedDb`.
+- RESP-style wire protocol (`docs/PROTOCOL.md`): PING, GET, SET, DEL, EXISTS, MGET, MSET, SCAN, STATS, FLUSH, COMPACT, SEQ, QUIT; inline and bulk-array requests; pipelining.
+- Threaded TCP `Server` with connection limit and graceful shutdown; blocking `Client` library.
+- CLI: `serve --addr`, `client <command>`.
+- Stress tests with per-thread models, snapshot isolation tests, server and client end-to-end tests, `server_client` example.
