@@ -137,7 +137,16 @@ file is dropped.
 `commands` against a `SharedDb`, and answered in order, so pipelining works.
 `MGET` and `SCAN` run against one snapshot each. See `docs/PROTOCOL.md`.
 
+## Observability and integrity
+
+`metrics` holds lock-free histograms and counters updated on every put, get,
+delete, batch, flush and compaction; `Stats` carries a plain snapshot. The
+optional `Tracer` receives structured events from the same places. `verify`
+re-reads every checksummed structure offline, and `backup` hard-links the
+immutable tables, which is why a backup is nearly free. `docs/OPERATIONS.md`
+describes the failure model that `tests/crash.rs` and `tests/fuzz.rs` enforce.
+
 ## What is deliberately missing (see the roadmap)
 
 Streaming reverse scans (they buffer the range), authentication on the server,
-and async I/O. Day 4 adds crash-injection tests, backup and metrics.
+and async I/O.
