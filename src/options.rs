@@ -1,6 +1,9 @@
 //! Tunables for opening a database.
 
+use std::sync::Arc;
+
 use crate::sstable::TableOptions;
+use crate::trace::Tracer;
 use crate::wal::SyncMode;
 
 #[derive(Clone, Debug)]
@@ -25,6 +28,8 @@ pub struct Options {
     pub target_table_bytes: u64,
     /// Number of levels, counting level 0. The last one is the bottom level.
     pub max_levels: u32,
+    /// Receives an event for flushes, compactions, recovery and failures.
+    pub tracer: Option<Arc<dyn Tracer>>,
 }
 
 impl Default for Options {
@@ -40,6 +45,7 @@ impl Default for Options {
             level_multiplier: 10,
             target_table_bytes: 2 * 1024 * 1024,
             max_levels: 4,
+            tracer: None,
         }
     }
 }
@@ -101,6 +107,12 @@ impl Options {
             limit = limit.saturating_mul(self.level_multiplier);
         }
         limit
+    }
+
+    /// Observe the engine with `tracer`; see [`crate::trace`].
+    pub fn tracer(mut self, tracer: Arc<dyn Tracer>) -> Self {
+        self.tracer = Some(tracer);
+        self
     }
 
     pub fn block_size(mut self, v: usize) -> Self {
