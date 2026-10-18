@@ -89,11 +89,11 @@ impl Histogram {
         let count = self.count();
         LatencySummary {
             count,
-            mean_micros: if count == 0 {
-                0
-            } else {
-                self.sum_micros.load(Ordering::Relaxed) / count
-            },
+            mean_micros: self
+                .sum_micros
+                .load(Ordering::Relaxed)
+                .checked_div(count)
+                .unwrap_or(0),
             p50_micros: self.percentile_micros(0.50),
             p99_micros: self.percentile_micros(0.99),
             max_micros: self.max_micros.load(Ordering::Relaxed),
