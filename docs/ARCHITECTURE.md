@@ -77,7 +77,9 @@ only path that is guaranteed to drop every tombstone.
 
 ## Recovery
 
-`Db::open` acquires the directory lock, deletes leftover `*.tmp` files, loads
+`Db::open` acquires the directory lock (an exclusive `flock` on `LOCK`, released
+by the operating system when the process dies, so no crash and no container
+restart can leave a stale lock), deletes leftover `*.tmp` files, loads
 the manifest (migrating a pre-manifest directory if needed), opens each listed
 table and deletes unlisted `*.sst` orphans, then replays `wal.log` into a fresh
 memtable. Replaying a log whose records are already in a table is harmless: the

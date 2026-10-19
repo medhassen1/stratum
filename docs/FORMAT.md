@@ -9,7 +9,7 @@ is safe.
 
 ```
 <db>/
-  LOCK           advisory lock holding the owner's process id
+  LOCK           advisory flock held by the open process (contents are a note: its pid)
   MANIFEST       the authoritative list of live SSTables
   wal.log        write-ahead log for the current memtable
   000001.sst     SSTables, numbered in creation order
