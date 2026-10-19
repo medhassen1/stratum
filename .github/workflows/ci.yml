@@ -23,3 +23,50 @@ jobs:
       - run: cargo test --all-targets
       - run: cargo test --doc
       - run: cargo build --release --examples
+
+  docs:
+    name: rustdoc without warnings
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  msrv:
+    name: minimum supported Rust (1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --all-targets
+
+  bench-smoke:
+    name: benchmark harness still runs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo run --release --example bench -- --keys 20000 --sync-keys 50 --threads 2
+
+  docker:
+    name: image builds and serves
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t stratum:ci .
+      - name: smoke test
+        run: |
+          docker run -d --name s -p 127.0.0.1:7878:7878 stratum:ci
+          for i in $(seq 1 20); do
+            docker exec s stratum client --addr 127.0.0.1:7878 PING && break
+            sleep 0.5
+          done
+          docker exec s stratum client --addr 127.0.0.1:7878 set greeting hello
+          docker restart s
+          sleep 2
+          test "$(docker exec s stratum client --addr 127.0.0.1:7878 get greeting)" = "hello"
