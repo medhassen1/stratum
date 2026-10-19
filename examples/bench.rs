@@ -109,6 +109,88 @@ fn print(rows: &[Row]) {
     }
 }
 
+/// Reference points that are not storage engines: an in-memory `BTreeMap`
+/// (the ceiling any ordered store could reach) and a bitcask-style append-only
+/// log with an in-memory hash index (a simple durable design with no ordering,
+/// no compaction and an index that must fit in memory).
+fn baselines(args: &Args, dir: &std::path::Path, value: &[u8], record: usize) -> Vec<Row> {
+    use std::collections::{BTreeMap, HashMap};
+    use std::io::{BufWriter, Write};
+    use std::os::unix::fs::FileExt;
+
+    let mut rows = Vec::new();
+
+    let mut map = BTreeMap::new();
+    let t = Instant::now();
+    for i in 0..args.keys {
+        map.insert(key(i), value.to_vec());
+    }
+    rows.push(row(
+        "baseline: BTreeMap fill",
+        args.keys,
+        t.elapsed(),
+        args.keys * record,
+        "in memory, no durability",
+    ));
+    let reads = args.keys.min(200_000);
+    let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+    let t = Instant::now();
+    let found = (0..reads)
+        .filter(|_| map.contains_key(&key(rng.next() as usize % args.keys)))
+        .count();
+    rows.push(row(
+        "baseline: BTreeMap random read",
+        reads,
+        t.elapsed(),
+        reads * record,
+        format!("{found} found"),
+    ));
+    drop(map);
+
+    let _ = std::fs::create_dir_all(dir);
+    let path = dir.join("baseline.log");
+    let mut writer = BufWriter::new(std::fs::File::create(&path).expect("create baseline log"));
+    let mut index: HashMap<Vec<u8>, (u64, u32)> = HashMap::new();
+    let mut offset = 0u64;
+    let t = Instant::now();
+    for i in 0..args.keys {
+        let k = key(i);
+        writer.write_all(&k).expect("write key");
+        writer.write_all(value).expect("write value");
+        index.insert(k.clone(), (offset + k.len() as u64, value.len() as u32));
+        offset += (k.len() + value.len()) as u64;
+    }
+    writer.flush().expect("flush baseline log");
+    rows.push(row(
+        "baseline: append log + hash index fill",
+        args.keys,
+        t.elapsed(),
+        args.keys * record,
+        "buffered writes, no sync, no checksums",
+    ));
+    let file = std::fs::File::open(&path).expect("open baseline log");
+    let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+    let mut buf = vec![0u8; value.len()];
+    let t = Instant::now();
+    let mut found = 0;
+    for _ in 0..reads {
+        if let Some(&(off, len)) = index.get(&key(rng.next() as usize % args.keys)) {
+            file.read_exact_at(&mut buf[..len as usize], off)
+                .expect("pread");
+            found += 1;
+        }
+    }
+    rows.push(row(
+        "baseline: append log + hash index read",
+        reads,
+        t.elapsed(),
+        reads * record,
+        format!("{found} found; one pread each"),
+    ));
+    let _ = std::fs::remove_file(&path);
+    rows
+}
+
 fn main() -> stratum::Result<()> {
     let args = parse_args();
     // fsync is free on tmpfs, so point --dir at a real disk for honest numbers.
@@ -177,8 +259,13 @@ fn main() -> stratum::Result<()> {
     let s = db.stats();
     let shape = format!("{} tables {:?}", s.num_tables, s.tables_per_level);
 
-    // 4. Random reads that hit, then misses.
+    // 4. Random reads that hit, then misses. Block lookups come from the cache counters.
+    let lookups = |db: &Db| {
+        let s = db.stats();
+        (s.cache_hits, s.cache_misses)
+    };
     let reads = args.keys.min(200_000);
+    let (h0, m0) = lookups(&db);
     let t = Instant::now();
     let mut found = 0;
     for _ in 0..reads {
@@ -186,30 +273,43 @@ fn main() -> stratum::Result<()> {
             found += 1;
         }
     }
+    let elapsed = t.elapsed();
+    let (h1, m1) = lookups(&db);
     rows.push(row(
         "read random (hit)",
         reads,
-        t.elapsed(),
+        elapsed,
         reads * record,
-        format!("{found} found; {shape}"),
+        format!(
+            "{found} found; {} blocks looked up, {:.0}% cache hits; {shape}",
+            (h1 - h0) + (m1 - m0),
+            (h1 - h0) as f64 * 100.0 / ((h1 - h0) + (m1 - m0)).max(1) as f64
+        ),
     ));
 
     let t = Instant::now();
     let mut hits = 0;
     for _ in 0..reads {
-        if db
-            .get(&key(args.keys + rng.next() as usize % args.keys))?
-            .is_some()
-        {
+        // Absent keys that sort inside the stored range, so only the bloom
+        // filters (not key-range checks) can rule a table out.
+        let mut absent = key(rng.next() as usize % args.keys);
+        absent.extend_from_slice(b"x");
+        if db.get(&absent)?.is_some() {
             hits += 1;
         }
     }
+    let elapsed = t.elapsed();
+    let (h2, m2) = lookups(&db);
+    assert_eq!(hits, 0, "absent keys must not be found");
     rows.push(row(
         "read random (miss)",
         reads,
-        t.elapsed(),
+        elapsed,
         0,
-        format!("{hits} false hits (bloom filters)"),
+        format!(
+            "{} blocks looked up for {reads} probes",
+            (h2 - h1) + (m2 - m1)
+        ),
     ));
 
     // 5. Scans.
@@ -306,6 +406,8 @@ fn main() -> stratum::Result<()> {
         format!("{writers} threads, background maintenance"),
     ));
     shared.shutdown()?;
+
+    rows.extend(baselines(&args, &dir, &value, record));
 
     println!(
         "keys={} value_size={} record~{}B threads={}\n",
