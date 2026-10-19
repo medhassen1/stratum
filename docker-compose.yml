@@ -1,0 +1,12 @@
+services:
+  stratum:
+    build: .
+    image: stratum:0.1.0
+    ports:
+      - "127.0.0.1:7878:7878"
+    volumes:
+      - stratum-data:/data
+    restart: unless-stopped
+
+volumes:
+  stratum-data:
