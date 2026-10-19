@@ -71,6 +71,6 @@ fn a_killed_process_leaves_no_lock_behind() {
         dir.join("LOCK").exists(),
         "the file is left behind by design"
     );
-    let mut db = Db::open(&dir, Options::default()).expect("reopen after SIGKILL");
+    let db = Db::open(&dir, Options::default()).expect("reopen after SIGKILL");
     assert_eq!(db.get(b"survivor").unwrap(), Some(b"yes".to_vec()));
 }
