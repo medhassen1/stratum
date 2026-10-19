@@ -70,8 +70,8 @@ points, not storage engines:
 - **fsync per write** costs about 240 writes a second here, which is the
   virtual disk's fsync latency. `WriteBatch`, or `SyncMode::None` with an
   occasional `sync()`, avoids it.
-- **Random reads that hit** run at about 90 thousand a second, around a
-  tenth of a plain `pread` through a hash index. Each lookup reads and
+- **Random reads that hit** run at about 90 thousand a second, about
+  a twelfth of the rate of a plain `pread` through a hash index. Each lookup reads and
   verifies one 4 KiB block and searches it; only 14% of block lookups were
   served by the 8 MiB block cache because the data set is far larger. After
   the full compaction the data sits in one level (29 tables), so a hit
@@ -87,8 +87,8 @@ points, not storage engines:
   cost is small.
 - **Concurrent reads** with four threads reach about 3.6 times one thread's
   hit rate: readers share a read lock and a mutex-protected cache. Concurrent
-  writes with four threads (while background maintenance runs) are
-  comparable to the single-threaded fill, since writes serialize on the log.
+  writes with four threads (while background maintenance runs) reach about
+  1.3 times the single-threaded fill rate.
 
 ## Caveats
 
