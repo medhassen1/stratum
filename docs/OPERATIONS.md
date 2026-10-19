@@ -91,3 +91,34 @@ If the worker thread's flush or compaction fails (disk full, permissions),
 `SharedDb` refuses further writes and keeps serving reads.
 `background_error()` shows why; fix the cause, then call
 `clear_background_error()`.
+
+## Running in a container
+
+```bash
+docker build -t stratum .
+docker run -d --name stratum -p 127.0.0.1:7878:7878 -v stratum-data:/data stratum
+stratum client --addr 127.0.0.1:7878 set greeting hello
+```
+
+Or `docker compose up -d`, which does the same with a named volume.
+
+- The image runs `stratum --path /data/db serve --addr 0.0.0.0:7878` as the
+  unprivileged `stratum` user, under `tini` as process 1. Keep the data on a
+  volume; the container's own file system disappears with the container.
+- The server has no authentication or encryption. Bind it to localhost, as
+  above, or put it behind something that provides both; do not publish the
+  port to an untrusted network.
+- Stratum does not trap signals (the crate forbids `unsafe` and has no signal
+  dependency). `docker stop` ends the process at once and the next start
+  recovers from the log, so writes since the last log flush can be lost.
+  For zero loss on a hard stop, start the server with the global `--sync`
+  flag, at the cost of one `fsync` per write (see `docs/BENCHMARKS.md`):
+
+  ```bash
+  docker run -d -v stratum-data:/data --entrypoint tini stratum -- \
+    stratum --path /data/db --sync serve --addr 0.0.0.0:7878
+  ```
+
+- The directory lock is an OS file lock, so restarting or killing the
+  container never leaves a lock behind.
+- The health check runs `stratum client PING` against the local port.
