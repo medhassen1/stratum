@@ -212,9 +212,10 @@ docs/                        FORMAT, ARCHITECTURE, PROTOCOL, OPERATIONS, BENCHMA
 ## Development
 
 ```bash
-make check     # fmt-check, clippy -D warnings, tests
+make check     # fmt-check, clippy -D warnings, tests, rustdoc without warnings
 make bench     # benchmark harness
-make doc       # rustdoc
+make doc       # open the rustdoc
+make docker    # build the container image
 ```
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md). Changes are listed in

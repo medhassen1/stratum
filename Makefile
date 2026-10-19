@@ -1,4 +1,4 @@
-.PHONY: bench build release test lint fmt fmt-check doc check clean examples
+.PHONY: bench build release test lint fmt fmt-check doc doc-check check clean examples docker
 
 build:
 	cargo build
@@ -22,10 +22,16 @@ fmt-check:
 doc:
 	cargo doc --no-deps --open
 
+doc-check:
+	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+
+docker:
+	docker build -t stratum .
+
 examples:
 	cargo build --release --examples
 
-check: fmt-check lint test
+check: fmt-check lint test doc-check
 
 clean:
 	cargo clean
