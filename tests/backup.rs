@@ -83,12 +83,15 @@ fn backup_refuses_a_non_empty_destination_and_leaves_no_partial_files() {
     let err = db.backup(&dest).unwrap_err();
     assert!(matches!(err, Error::InvalidArgument(_)), "{err}");
     assert_eq!(fs::read(dest.join("precious")).unwrap(), b"keep me");
+    // Only look at leftovers of *this* backup: the parent is the shared temp
+    // directory, which other tests and other processes also write to.
+    let prefix = format!("{}.partial-", dest.file_name().unwrap().to_string_lossy());
     let siblings: Vec<_> = fs::read_dir(dest.parent().unwrap())
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().contains(".partial-"))
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
         .collect();
-    assert!(siblings.is_empty());
+    assert!(siblings.is_empty(), "left behind: {siblings:?}");
 }
 
 #[test]
