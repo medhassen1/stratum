@@ -33,6 +33,16 @@
 - [x] Fuzz tests for the encoders and SSTable reader
 
 ## Day 5 — Release
-- [ ] Benchmarks against a baseline
-- [ ] Docker image and GitHub Actions workflow
-- [ ] Documentation of the on-disk format
+- [x] Benchmarks against a baseline (`examples/bench.rs`, `docs/BENCHMARKS.md`; in-memory and append-log baselines)
+- [x] Docker image and compose file, verified by building, running, stopping and restarting a container
+- [x] GitHub Actions: fmt, clippy, tests, rustdoc, minimum Rust, benchmark smoke run, docker smoke test, tag release
+- [x] Documentation of the on-disk format finalized (`docs/FORMAT.md`), README rewritten, 0.1.0 release notes
+
+## Beyond 0.1.0
+Ideas that were deliberately left out of the first release:
+- [ ] Streaming reverse scans (today the range is buffered in memory)
+- [ ] Signal handling for a graceful stop (needs a decision on `unsafe` or a dependency)
+- [ ] Authentication and TLS for the server
+- [ ] Block compression
+- [ ] Persisted sequence numbers, if cross-restart snapshot ordering is ever needed
+- [ ] Windows and macOS support (needs a non-`pread` fallback and a locking review)
