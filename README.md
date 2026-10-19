@@ -1,20 +1,28 @@
 # Stratum
 
-An embedded, log-structured key-value storage engine written in Rust with no
-runtime dependencies. Stratum follows the classic LSM-tree design: writes go
-to a write-ahead log and an in-memory table, then flush to immutable sorted
-files on disk.
+An embedded, log-structured key-value storage engine written in Rust with
+**no dependencies at all** (standard library only, `#![forbid(unsafe_code)]`).
+Stratum is an LSM tree: writes go to a checksummed write-ahead log and an
+in-memory table, then flush to immutable sorted files that a leveled
+compactor merges in the background.
 
-## Goals
+It ships as a library, a command line tool, and a small TCP server with a
+client. Everything on disk is checksummed and documented, and the test suite
+includes crash sweeps that truncate and bit-flip every file at every offset.
 
-- **Durable.** Every acknowledged write survives a crash; the WAL is
-  checksummed and torn tails are detected and discarded on recovery.
-- **Inspectable.** The on-disk format is small and documented in
-  [`docs/FORMAT.md`](docs/FORMAT.md); the bundled CLI can dump any database.
-- **Predictable.** Sequential writes, bloom-filtered point reads, one block
-  read per lookup.
-- **Readable.** The codebase is organised bottom-up so each layer can be
-  understood on its own.
+## Features
+
+| area | what you get |
+| --- | --- |
+| Storage | write-ahead log, ordered memtable with tombstones, SSTables with bloom filters, block index and a shared LRU block cache |
+| Reads | point lookups, range scans, prefix scans, reverse scans, atomic multi-key reads |
+| Writes | single puts and deletes, atomic `WriteBatch`, optional fsync per write |
+| Compaction | leveled, automatic after flushes or on demand; tombstones are dropped only when safe |
+| Concurrency | `SharedDb`: a cloneable, thread-safe handle with a background flush and compaction worker |
+| Snapshots | cheap point-in-time views that survive later writes and compactions |
+| Server | threaded TCP server speaking a RESP-style protocol; a blocking `Client` |
+| Operations | `verify`, `backup`, `restore`, latency histograms, write amplification, event tracing |
+| Durability | crash recovery from the log; manifest replaced atomically; OS file lock released even by `kill -9` |
 
 ## Library
 
@@ -39,13 +47,38 @@ for row in db.scan(Some(b"a"), Some(b"m"))?.limit(10) {
 let users = db.scan_prefix(b"user:")?.count();
 
 db.compact_all()?;          // merge every table into the bottom level
-println!("{}", db.stats()); // includes compaction and cache counters
+println!("{}", db.stats()); // counters, latencies, cache and compaction figures
+```
+
+Share one database between threads, take snapshots, serve it over TCP, and
+back it up while it runs:
+
+```rust
+use stratum::{restore, verify_dir, Options, Server, SharedDb, SyncMode};
+
+let db = SharedDb::open("./data", Options::new().sync(SyncMode::Always))?;
+db.put(b"k", b"before")?;
+let snap = db.snapshot();                // frozen view
+db.put(b"k", b"after")?;
+assert_eq!(snap.get(b"k")?, Some(b"before".to_vec()));
+assert_eq!(db.get(b"k")?, Some(b"after".to_vec()));
+
+let writer = db.clone();                 // clones share one engine
+std::thread::spawn(move || writer.put(b"from-thread", b"1").unwrap());
+
+let server = Server::bind("127.0.0.1:7878", db.clone())?;
+std::thread::spawn(move || server.serve());
+
+db.backup("/backups/today")?;
+assert!(verify_dir("/backups/today")?.is_ok());
+restore("/backups/today".as_ref(), "./data-copy".as_ref())?;
+db.shutdown()?;                          // flush and stop the worker
 ```
 
 `Options` controls the memtable size that triggers a flush, WAL sync
 behaviour (`SyncMode::None` or `SyncMode::Always`), block size, bloom filter
 density, the block cache size, the level 0 compaction trigger, per-level size
-budgets and the number of levels.
+budgets, the number of levels and an optional `Tracer`.
 
 ## Command line
 
@@ -57,18 +90,14 @@ stratum --path ./data get greeting
 stratum --path ./data delete greeting
 stratum --path ./data import pairs.txt     # key=value per line
 stratum --path ./data export backup.txt
-stratum --path ./data dump
 stratum --path ./data scan --from user:100 --to user:200 --limit 20
 stratum --path ./data scan --prefix user: --keys-only --reverse
 stratum --path ./data flush
-stratum --path ./data compact            # run pending compactions
-stratum --path ./data compact --full     # merge everything, drop tombstones
-stratum --path ./data tables
-stratum --path ./data manifest
-stratum --path ./data stats
+stratum --path ./data compact --full       # merge everything, drop tombstones
+stratum --path ./data tables               # also: manifest, stats, dump, keys
 ```
 
-Check, back up and restore (see `docs/OPERATIONS.md`):
+Check, back up and restore (see [`docs/OPERATIONS.md`](docs/OPERATIONS.md)):
 
 ```bash
 stratum --path ./data verify                 # exit 4 if any checksum fails
@@ -77,18 +106,33 @@ stratum restore /backups/today ./data-copy   # verified, independent copy
 stratum --path ./data --trace flush          # engine events on stderr
 ```
 
-Serve a database over TCP and talk to it (see `docs/PROTOCOL.md`):
+Serve a database over TCP and talk to it (see [`docs/PROTOCOL.md`](docs/PROTOCOL.md)):
 
 ```bash
 stratum --path ./data serve --addr 127.0.0.1:7878 &
 stratum client --addr 127.0.0.1:7878 set greeting hello
 stratum client --addr 127.0.0.1:7878 get greeting
+stratum client --addr 127.0.0.1:7878 scan PREFIX user: LIMIT 10
 printf 'PING\r\n' | nc 127.0.0.1 7878     # plain RESP works too
 ```
 
 Add `--sync` to fsync after every write, `--memtable-bytes N` to change the
 flush threshold, `--cache-bytes N` to size the block cache and
 `--no-compaction` to stop flushes from compacting automatically.
+
+## Docker
+
+```bash
+docker build -t stratum .
+docker run -d --name stratum -p 127.0.0.1:7878:7878 -v stratum-data:/data stratum
+stratum client --addr 127.0.0.1:7878 set greeting hello
+```
+
+or `docker compose up -d`. The image runs the server as an unprivileged user
+under `tini`, keeps data on a volume and has a health check. The server has
+**no authentication or encryption**, so bind it to localhost or put it behind
+something that provides both. Details, including how to run with `--sync`, are
+in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ## How it works
 
@@ -113,35 +157,68 @@ flush threshold, `--cache-bytes N` to size the block cache and
    and unreferenced tables from interrupted operations are deleted, then the
    log is replayed.
 
+Snapshots work because tables are immutable and the memtable is copy-on-write;
+see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the design and
+[`docs/FORMAT.md`](docs/FORMAT.md) for every byte on disk.
+
+## Performance
+
+Measured on one laptop (see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for the
+method, the full table and the caveats): about 250 thousand sequential puts a
+second, 90 thousand random reads that hit, 2.2 million absent-key probes a
+second thanks to the bloom filters, and 1.9 million entries a second in a full
+scan. Each durable write (fsync) costs about 4 ms on that machine. Run
+`make bench` to measure your own.
+
+## Limitations
+
+- **Unix only.** Table reads use `pread` and the directory lock uses `flock`.
+  The minimum Rust version is 1.89 (`File::try_lock`).
+- **One writer process.** A directory can be open in one process at a time;
+  a second open fails with `Busy`.
+- **No signal handling.** The crate has no dependencies and forbids `unsafe`,
+  so it cannot trap SIGTERM. A stop is abrupt and the next start recovers from
+  the log; use `--sync` if no acknowledged write may be lost.
+- **Server is unauthenticated** and uses one thread per connection with a
+  configurable connection limit.
+- **Reverse scans buffer** their range in memory instead of streaming.
+- **No compression** and no column families or transactions beyond atomic
+  batches and snapshot reads.
+- Sequence numbers are an in-memory logical clock and restart at 0 on open.
+
 ## Layout
 
 ```
 src/
-  checksum.rs   CRC-32C used by the WAL and SSTable blocks
-  encoding.rs   varints and length-prefixed byte strings
-  wal/          write-ahead log writer, reader and record format
-  memtable.rs   in-memory sorted table with tombstones
-  bloom.rs      bloom filter for SSTable lookups
-  sstable/      block, index, footer, builder, reader and range iterator
-  manifest.rs   the atomically replaced list of live tables
-  compaction.rs which tables to merge next
-  iter.rs       merge iterator and the tombstone-hiding Scan
-  cache.rs      byte-budgeted LRU and the shared block cache
-  batch.rs      atomic write batches
-  lock.rs       directory lock
-  db.rs         the public `Db` type tying everything together
-  bin/          the `stratum` command line tool
-examples/       runnable samples (basic, counter, throughput)
-tests/          integration and model-based tests
-docs/           format specification, architecture and roadmap
+  checksum.rs, encoding.rs   CRC-32C, varints, length-prefixed bytes
+  wal/                       write-ahead log: record format, writer, reader
+  memtable.rs, bloom.rs      ordered in-memory table, bloom filter
+  sstable/                   blocks, index, footer, builder, reader, range iterator
+  manifest.rs                the atomically replaced list of live tables
+  compaction.rs, iter.rs     which tables to merge; merge iterator and Scan
+  cache.rs                   byte-budgeted LRU and the shared block cache
+  db.rs, options.rs, batch.rs   the engine, its options, atomic batches
+  shared.rs, snapshot.rs     thread-safe handle with background worker; snapshots
+  protocol.rs, server.rs, client.rs   RESP-style protocol, TCP server, client
+  backup.rs, verify.rs       backup/restore and offline integrity check
+  metrics.rs, trace.rs       latency histograms and counters; event tracing
+  lock.rs, files.rs          directory flock; file naming
+  bin/stratum.rs             the command line tool
+examples/                    basic, counter, range_scan, server_client, throughput, bench
+tests/                       integration, model, crash, fuzz, concurrency, server tests
+docs/                        FORMAT, ARCHITECTURE, PROTOCOL, OPERATIONS, BENCHMARKS, ROADMAP
 ```
 
 ## Development
 
 ```bash
-make check     # fmt, clippy with -D warnings, tests
-cargo run --release --example throughput -- 200000
+make check     # fmt-check, clippy -D warnings, tests
+make bench     # benchmark harness
+make doc       # rustdoc
 ```
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Changes are listed in
+[`CHANGELOG.md`](CHANGELOG.md).
 
 ## License
 
