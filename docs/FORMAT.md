@@ -1,5 +1,10 @@
 # On-disk format
 
+This document describes everything Stratum writes to disk as of release
+0.1.0: the directory layout, the write-ahead log, SSTables (format version 2,
+version 1 still readable), the manifest, and the backup note. The network
+protocol is separate (`docs/PROTOCOL.md`).
+
 All integers are little-endian. `varint` is unsigned LEB128. `bytes` is
 `varint(len)` followed by `len` raw bytes. Every checksum is CRC-32C masked
 with LevelDB's constant so that embedding a checksum inside checksummed data
@@ -14,10 +19,27 @@ is safe.
   wal.log        write-ahead log for the current memtable
   000001.sst     SSTables, numbered in creation order
   000002.sst
+  BACKUP_INFO    only in backups: a short text note (see "Backups")
 ```
+
+Transient names that recovery deletes: `*.tmp` (interrupted atomic writes)
+and `*.sst` files the manifest does not list. A backup being built lives
+under `<dest>.partial-<pid>` until it is renamed into place.
 
 Only tables named in `MANIFEST` are live. Within level 0 higher numbers are
 newer and shadow lower numbers; deeper levels are always older than level 0.
+
+## Sequence numbers
+
+Sequence numbers are **not stored on disk**. The `sequence` reported by
+`stats`, `SharedDb::sequence` and `Snapshot::sequence` is a logical clock that
+starts at 0 each time a database is opened and increases by one per write,
+delete or batch entry. It orders snapshots taken by one open handle and is
+written into the `BACKUP_INFO` note, but it does not survive a restart and no
+record or table carries a version. Snapshot isolation comes from immutable
+tables and a copy-on-write memtable instead (see `docs/ARCHITECTURE.md`), so
+compaction needs no version information and keeps exactly one version of
+each key.
 
 ## Write-ahead log (`wal.log`)
 
@@ -146,3 +168,31 @@ Order of effects, which is what makes a crash at any point safe:
 1. write and `fsync` every output table;
 2. atomically replace `MANIFEST` with the version that swaps inputs for outputs;
 3. delete the input files.
+
+## Backups
+
+A backup is an ordinary database directory (`MANIFEST`, the tables the
+manifest lists, and `wal.log`) plus a text note:
+
+```
+stratum backup
+sequence: <logical clock of the source at backup time>
+tables: <number of tables>
+wal_bytes: <size of the copied log>
+```
+
+Tables are hard-linked when the destination is on the same file system,
+copied otherwise; `LOCK` is never copied. `stratum verify` accepts a backup
+directory unchanged, and `restore` writes a fresh directory without a
+`BACKUP_INFO`.
+
+## Compatibility
+
+| change | status |
+| --- | --- |
+| table version 1 (no bloom trailer) | still read; new tables are version 2 |
+| directory without `MANIFEST` | migrated on open (every `*.sst` becomes level 0) |
+| unknown magic or version in a table, manifest or log record | reported as corruption, never skipped |
+
+There is no downgrade path from a directory that has a `MANIFEST` to a build
+that predates it.
